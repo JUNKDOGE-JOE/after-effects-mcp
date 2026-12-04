@@ -106,7 +106,7 @@ function makeBackend(overrides = {}) {
     rpcTimeoutMs: overrides.rpcTimeoutMs,
     turnTimeoutMs: overrides.turnTimeoutMs,
     env: { AE_MCP_PANEL_EXT_ROOT: 'C:\\Repo\\plugin\\panel' },
-    onEvent: (event) => events.push(event),
+    onEvent: (event) => { events.push(event); overrides.onEvent?.(event); },
   });
   return { backend, platform, spawned, mkdirs, events };
 }
@@ -834,4 +834,51 @@ test('Codex deletes a thread through a dedicated short-lived app-server', async 
   proc.emit({ id: deletion.id, result: {} });
   assert.deepEqual(await pending, { ok: true });
   assert.equal(proc.killCount, 1);
+});
+
+test('child thread completion leaves the panel turn open for the next AE call', async () => {
+  const { createInstanceService } = await import('../../host/instance-service.js');
+  const { ConversationStore } = await import('../../host/mcp/conversations.js');
+  const service = createInstanceService({
+    registry: { update: async () => {} },
+    executeJsx: async () => ({ payload: { result: JSON.stringify({ projectPath: null, projectGeneration: 1 }) } }),
+  });
+  const store = new ConversationStore(null, service.conversationTurns);
+  const chat = store.create({ label: 'test' });
+  const session = {};
+  const context = () => ({ session, conversation: store.getById(chat.id) });
+  const bind = () => service.workspace('bind', { access: 'write' }, context());
+  const write = () => service.routeTool({ name: 'ae_exec', arguments: {} }, context(), async () => ({ dispatched: true }));
+  const h = makeBackend({ onEvent: e => { if (e.type === 'turn-end') void store.endTurn(chat.id, e.turnId); } });
+  try {
+    await store.startTurn(chat.id, 'turn_1');
+    const { proc, pending } = await startTurn(h.backend, h.spawned);
+    const notify = (method, threadId, id) => proc.emit({ method, params: { threadId, turn: { id } } });
+    notify('turn/started', 'thread_1', 'parent-turn');
+    notify('turn/started', 'child-thread', 'child-turn');
+    notify('turn/completed', 'child-thread', 'child-turn');
+    assert.equal((await bind()).ok, true);
+    assert.equal((await write()).dispatched, true);
+    notify('turn/completed', 'thread_1', 'parent-turn');
+    await pending;
+    await assert.rejects(write(), { code: 'TURN_INACTIVE' });
+    await assert.rejects(bind(), { code: 'TURN_INACTIVE' });
+    assert.deepEqual(h.events.filter(e => e.type === 'turn-end').map(e => e.turnId), ['turn_1']);
+  } finally { h.backend.reset(); }
+});
+
+test('a structured retry keeps the Codex turn alive through its final completion', async () => {
+  const h = makeBackend();
+  try {
+    const { proc, pending } = await startTurn(h.backend, h.spawned);
+    const scope = { threadId: 'thread_1', turnId: 'parent' };
+    proc.emit({ method: 'turn/started', params: { ...scope, turn: { id: 'parent' } } });
+    proc.emit({ method: 'error', params: { ...scope, willRetry: true, error: { message: 'Temporary upstream failure' } } });
+    await flush();
+    assert.equal(h.events.some(e => e.type === 'error'), false);
+    assert.equal(proc.killCount, 0);
+    proc.emit({ method: 'turn/completed', params: { ...scope, turn: { id: 'parent', status: 'completed' } } });
+    await pending;
+    assert.equal(h.events.at(-1).type, 'turn-end');
+  } finally { h.backend.reset(); }
 });

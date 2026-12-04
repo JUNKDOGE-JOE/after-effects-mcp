@@ -69,8 +69,7 @@ function errorMessage(id, code, message) {
 
 function isTransientReconnectError(error) {
   const message = error && error.message !== undefined ? String(error.message) : '';
-  // codex app-server currently exposes MCP cold-start retries only as this
-  // notification text; there is no structured retry flag in the panel protocol.
+  // Older CLI versions report retries only through this message.
   return /^reconnecting\.\.\.\s*\d+\/\d+$/i.test(message);
 }
 
@@ -497,9 +496,13 @@ export function createCodexBackend({
 
   function handleNotification(message) {
     const params = message.params || {};
+    // One app-server can report child threads while the panel's own turn is running.
+    if (params.threadId && params.threadId !== threadId) return;
+    if (currentTurnId && params.turnId && params.turnId !== currentTurnId) return;
     if (message.method === 'turn/started') {
-      if (!activeRun) return;
-      currentTurnId = (params.turn && params.turn.id) || params.turnId || null;
+      const id = params.turn?.id || params.turnId;
+      if (!activeRun || !activeTurnDispatched || !id || currentTurnId) return;
+      currentTurnId = id;
       resetProviderDeltaRedactor();
       if (activeTurn && activeTurn.turnId && !activeTurnAccepted) {
         activeTurnAccepted = true;
@@ -604,7 +607,7 @@ export function createCodexBackend({
     }
     if (message.method === 'error') {
       const error = params.error || params;
-      if (isTransientReconnectError(error)) return;
+      if (params.willRetry === true || (params.willRetry == null && isTransientReconnectError(error))) return;
       providerDeltaRedactor.discard();
       void handleTurnFailure(error);
     }

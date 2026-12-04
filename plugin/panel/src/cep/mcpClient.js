@@ -1,5 +1,5 @@
 const MCP_PROTOCOL_VERSION = '2025-06-18';
-export const PANEL_VERSION = '0.11.1';
+export const PANEL_VERSION = '0.11.2';
 
 function defaultFetch() {
   if (globalThis.window && globalThis.window.fetch) {

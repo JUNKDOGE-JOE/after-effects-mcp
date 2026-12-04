@@ -20613,7 +20613,7 @@
   // package.json
   var package_default = {
     name: "ae-mcp-panel",
-    version: "0.11.1",
+    version: "0.11.2",
     private: true,
     type: "module",
     scripts: {
@@ -29448,7 +29448,7 @@ Refresh, reconnect, or start a new session as this client requires, then call ae
   // src/cep/mcpClient.js
   init_cep_runtime_inject();
   var MCP_PROTOCOL_VERSION = "2025-06-18";
-  var PANEL_VERSION = "0.11.1";
+  var PANEL_VERSION = "0.11.2";
   function defaultFetch() {
     if (globalThis.window && globalThis.window.fetch) {
       return globalThis.window.fetch.bind(globalThis.window);
@@ -32244,11 +32244,14 @@ ${ATTACHMENT_READ_RULE}` : SYSTEM_PROMPTS[lang];
       return true;
     }
     function handleNotification(message) {
-      var _a, _b;
+      var _a, _b, _c;
       const params = message.params || {};
+      if (params.threadId && params.threadId !== threadId) return;
+      if (currentTurnId && params.turnId && params.turnId !== currentTurnId) return;
       if (message.method === "turn/started") {
-        if (!activeRun) return;
-        currentTurnId = params.turn && params.turn.id || params.turnId || null;
+        const id = ((_a = params.turn) == null ? void 0 : _a.id) || params.turnId;
+        if (!activeRun || !activeTurnDispatched || !id || currentTurnId) return;
+        currentTurnId = id;
         resetProviderDeltaRedactor();
         if (activeTurn && activeTurn.turnId && !activeTurnAccepted) {
           activeTurnAccepted = true;
@@ -32294,7 +32297,7 @@ ${ATTACHMENT_READ_RULE}` : SYSTEM_PROMPTS[lang];
         if (item.type === "imageGeneration") {
           const ok = item.status === "completed" && !item.failure;
           const zh = currentLang() === "zh";
-          const limited = ((_a = item.failure) == null ? void 0 : _a.type) === "usageLimitExceeded";
+          const limited = ((_b = item.failure) == null ? void 0 : _b.type) === "usageLimitExceeded";
           let content = [];
           if (ok) {
             const savedPath = typeof item.savedPath === "string" ? item.savedPath : "";
@@ -32323,7 +32326,7 @@ ${ATTACHMENT_READ_RULE}` : SYSTEM_PROMPTS[lang];
           name: mcpToolName(item),
           ok: !item.error && item.status === "completed",
           text: toolDisplayText(toolResultText2(item.result)),
-          ...captureToolImages((_b = item.result) == null ? void 0 : _b.content, adapter),
+          ...captureToolImages((_c = item.result) == null ? void 0 : _c.content, adapter),
           durationMs: item.durationMs
         });
         return;
@@ -32348,7 +32351,7 @@ ${ATTACHMENT_READ_RULE}` : SYSTEM_PROMPTS[lang];
       }
       if (message.method === "error") {
         const error = params.error || params;
-        if (isTransientReconnectError(error)) return;
+        if (params.willRetry === true || params.willRetry == null && isTransientReconnectError(error)) return;
         providerDeltaRedactor.discard();
         void handleTurnFailure(error);
       }

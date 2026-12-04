@@ -12,6 +12,11 @@ Format based on Keep a Changelog; versioning follows SemVer.
 
 ### [未发布]
 
+#### 0.11.2 候选版本
+
+- 修复 Codex 子线程结束或服务端重试时主回合提前结束，导致后续 AE 工具调用报 `TURN_INACTIVE` 的问题。
+- CEP 面板声明支持的宿主范围扩展至 AE 27.x。AE 2027 安装与工程操作仍待实机验收。
+
 ### [0.11.1] — 2026-10-22 (UTC+8)
 
 - 修复 Codex 原生生图成功后面板不显示图片；支持现有放大预览与历史会话重开（#402 / #411）。
@@ -427,6 +432,11 @@ Atom 级 After Effects 插件 MVP：30 个 `ae.*` 工具，覆盖 MCP → Python
 ## English
 
 ### [Unreleased]
+
+#### 0.11.2 candidate
+
+- Keep the Codex panel turn open when a child thread completes or the server retries, so later AE tools can run in the same turn.
+- Extend the CEP manifest to AE 27.x. Installation and project operations on AE 2027 still require hardware validation.
 
 ### [0.11.1] — 2026-10-22 (UTC+8)
 
