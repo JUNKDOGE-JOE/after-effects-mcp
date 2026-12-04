@@ -100,7 +100,7 @@ jobs:
 
   macos-packaging-contract:
     name: macOS packaging contract
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout the candidate
