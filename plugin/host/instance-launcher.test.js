@@ -33,14 +33,14 @@ function fixture(t) {
 
 test('formal discovery excludes Beta and selects the newest installed executable', () => {
     const root = 'C:\\Program Files\\Adobe';
-    const existing = new Set(['2025', '2026'].map((year) => `${root}\\Adobe After Effects ${year}\\Support Files\\AfterFX.exe`));
+    const existing = new Set(['2026', '2027', '2028 (Beta)'].map((year) => `${root}\\Adobe After Effects ${year}\\Support Files\\AfterFX.exe`));
     const files = {
-        readdirSync: () => ['Adobe After Effects 2025', 'Adobe After Effects 2026', 'Adobe After Effects 2027 (Beta)'],
+        readdirSync: () => ['Adobe After Effects 2026', 'Adobe After Effects 2027', 'Adobe After Effects 2028 (Beta)'],
         statSync: (value) => { if (!existing.has(value)) throw new Error('missing'); return { isFile: () => true }; },
     };
     assert.equal(discoverAfterEffects({ platform: 'win32', fs: files, env: {}, installRoots: [root] }),
-        `${root}\\Adobe After Effects 2026\\Support Files\\AfterFX.exe`);
-    assert.throws(() => discoverAfterEffects({ platform: 'win32', fs: files, afterEffectsPath: `${root}\\Adobe After Effects 2027 (Beta)\\Support Files\\AfterFX.exe` }),
+        `${root}\\Adobe After Effects 2027\\Support Files\\AfterFX.exe`);
+    assert.throws(() => discoverAfterEffects({ platform: 'win32', fs: files, afterEffectsPath: `${root}\\Adobe After Effects 2028 (Beta)\\Support Files\\AfterFX.exe` }),
         { code: 'AE_EXECUTABLE_INVALID' });
 });
 

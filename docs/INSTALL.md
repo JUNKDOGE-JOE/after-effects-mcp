@@ -4,6 +4,11 @@ This release uses the installed CEP panel as the MCP service. Install the ZXP
 and matching AEX, open the panel in After Effects, then choose one of the two
 supported client connections.
 
+The development manifest targets After Effects 2023 through 2027 (23.0–27.9).
+The published 0.11.1 ZXP stops at 26.9. Loading the panel on 27.x requires a
+build with the updated manifest. Native plug-in compatibility on 27.x still
+requires a real-host check.
+
 ## 1. Install the After Effects assets
 
 1. Download the ZXP and the native plug-in for your platform from the same
