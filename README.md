@@ -341,9 +341,10 @@ with the project's development and maintenance.
 
 | Sponsor | About | Contribution | Note |
 | --- | --- | --- | --- |
-| [**biheye-g**](https://github.com/biheye-g) | Bilibili content creator **匕禾页** | CNY 18 | First sponsor |
+| \*裤 | WeChat Pay sponsor | CNY 50 | — |
 | \*青 | Alipay sponsor | CNY 30 | — |
 | **O.oInkMore** | WeChat Pay sponsor | CNY 30 | — |
+| [**biheye-g**](https://github.com/biheye-g) | Bilibili content creator **匕禾页** | CNY 18 | First sponsor |
 | **A\*u** | WeChat Pay sponsor | CNY 18 | — |
 
 ## License
