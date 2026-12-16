@@ -34,6 +34,7 @@
         return;
     }
     var taskId = null;
+    var stopped = false;
     var lastActivityAt = new Date().getTime();
     var nextOwnerProbeAt = lastActivityAt + 5000;
     // CEP may exit without an unload event; a failed probe must not close the worker.
@@ -53,6 +54,7 @@
         } catch (ignored) { return "UNKNOWN"; }
     }
     function stop(reason, allowEmpty) {
+        stopped = true;
         if (taskId !== null) app.cancelTask(taskId);
         var project = app.project;
         var ownsSnapshot = project && project.file && project.file.fsName === target.fsName;
@@ -115,6 +117,16 @@
         write(request.id + ".json", result);
         lastActivityAt = new Date().getTime();
     };
+    // Windows AE 27 can open the snapshot under -noui without servicing
+    // scheduleTask. Keep this dedicated worker's startup script alive instead.
+    if (config.ownerProcessId && parseInt(app.version, 10) === 27
+        && $.getenv("AE_MCP_INSTANCE_ROLE") === "worker") {
+        while (!stopped) {
+            $.global.__aemcpReadonlyWorkerTick();
+            if (!stopped) $.sleep(100);
+        }
+        return;
+    }
     taskId = app.scheduleTask("$.global.__aemcpReadonlyWorkerTick()", 100, true);
     $.global.__aemcpReadonlyWorkerTask = taskId;
 }());

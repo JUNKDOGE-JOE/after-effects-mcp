@@ -37,7 +37,6 @@ function pruneCandidates(library, now) {
     candidates.filter(function (artifact) {
         return artifact.updatedAt < now - CANDIDATE_TTL_MS;
     }).forEach(function (artifact) {
-        library.removeArtifact(artifact.id);
         removed.add(artifact.id);
     });
     candidates = candidates.filter(function (artifact) { return !removed.has(artifact.id); });
@@ -53,15 +52,15 @@ function pruneCandidates(library, now) {
     byConversation.forEach(function (rows) {
         rows.sort(function (left, right) { return right.updatedAt - left.updatedAt; });
         rows.slice(SESSION_LIMIT).forEach(function (artifact) {
-            library.removeArtifact(artifact.id);
             removed.add(artifact.id);
         });
     });
     candidates = candidates.filter(function (artifact) { return !removed.has(artifact.id); })
         .sort(function (left, right) { return right.updatedAt - left.updatedAt; });
     candidates.slice(GLOBAL_LIMIT).forEach(function (artifact) {
-        library.removeArtifact(artifact.id);
+        removed.add(artifact.id);
     });
+    if (removed.size) library.clearCandidates(removed);
 }
 
 function pruneAfterCapture(library, now) {

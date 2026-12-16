@@ -667,7 +667,7 @@ async function call(args, context, deps) {
 }
 
 module.exports = {
-    definition: definition, call: call, renderTemplate: renderTemplate, compExpr: compExpr,
+    definition: definition, call: call, renderTemplate: renderTemplate, compExpr: compExpr, validateArgs,
     expandRange: expandRange, frameRequests: frameRequests, previewTimeoutMs: previewTimeoutMs,
     awaitWrittenPng: awaitWrittenPng, nativeStatus: nativeStatus,
     IMAGE_BUDGET_TOTAL_BASE64: IMAGE_BUDGET_TOTAL_BASE64,

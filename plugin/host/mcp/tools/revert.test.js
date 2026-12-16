@@ -7,6 +7,7 @@ const path = require('path');
 const test = require('node:test');
 const { call, revertToCheckpoint } = require('./revert');
 const { buildTools } = require('../tools');
+const { CheckpointStore } = require('../checkpoint-store');
 const vm = require('node:vm');
 function reply(value) {
     return { payload: { ok: true, result: JSON.stringify(value) } };
@@ -25,6 +26,7 @@ function fixture() {
         project,
         saved,
         store: {
+            retain() { return () => {}; },
             lookupAep: function () {
                 return saved;
             },
@@ -39,6 +41,86 @@ function fixture() {
         },
     };
 }
+test('required backup failure never closes or replaces the current project', async t => {
+    for (const mode of ['directory', 'save', 'copy', 'timeout', 'malformed', 'metadata']) {
+        const f = fixture();
+        t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+        const store = new CheckpointStore({ root: path.join(f.root, 'index') });
+        fs.mkdirSync(store.dirFor(f.project), { recursive: true });
+        fs.copyFileSync(f.saved, store.aepPath(f.project, 'saved'));
+        if (mode === 'metadata') store.writeMeta = () => { throw new Error('metadata failed'); };
+        const operations = [];
+        const tools = buildTools({
+            getCheckpointStore: () => store,
+            atomicReplace: () => operations.push('replace'),
+            executeJsx: async ({ code }) => {
+                if (code.includes('path: app.project.file')) return reply({ ok: true, path: f.project });
+                if (!code.includes('app.project.save();')) {
+                    operations.push('unexpected dispatch');
+                    return reply({ ok: true });
+                }
+                operations.push('save');
+                if (mode === 'malformed') return { payload: { ok: true, result: '{"ok":' } };
+                if (mode === 'timeout') return { disposition: 'uncertain', status: 504,
+                    payload: { ok: false, code: 'JSX_TIMEOUT', error: 'timeout' } };
+                if (mode === 'metadata') {
+                    fs.copyFileSync(f.project, JSON.parse(/var dstPath = (.+);/.exec(code)[1]));
+                    return reply({ ok: true, sourceProjectPath: f.project });
+                }
+                return reply({ ok: false, stage: mode, saveCompleted: mode === 'copy',
+                    disposition: mode === 'copy' ? 'not_dispatched' : 'uncertain' });
+            },
+        });
+        const { result } = await tools.call({ name: 'ae_revert', arguments: {
+            checkpoint_id: 'saved', branch_before_revert: true,
+        } }, { ...context(null), workDir: mode === 'directory' ? null : f.root });
+        const r = result.structuredContent;
+        assert.deepEqual(operations, mode === 'directory' ? [] : ['save'], mode);
+        assert.equal(result.isError, true);
+        assert.equal(r.reverted, false);
+        assert.equal(r.projectClosed, false);
+        assert.equal(r.stage, 'branch');
+        if (['save', 'timeout', 'malformed'].includes(mode)) {
+            assert.equal(r.disposition, 'uncertain');
+            assert.equal(r.reconciliationRequired, true);
+        }
+        if (mode === 'timeout') assert.equal(r.code, 'JSX_TIMEOUT');
+        if (['copy', 'metadata'].includes(mode)) assert.equal(r.saveCompleted, true);
+        assert.equal(store.references.size, 0);
+        assert.equal(fs.readFileSync(f.project, 'utf8'), 'changed');
+    }
+});
+
+test('creating a backup at capacity retains the oldest restore target until reopen', async t => {
+    for (const keep of [1, 3]) {
+        const f = fixture();
+        t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+        const store = new CheckpointStore({ root: path.join(f.root, 'index'), keep });
+        const ids = Array.from({ length: keep }, () => store.makeId());
+        for (const id of ids) {
+            store.writeMeta({ sourceProjectPath: f.project, id });
+            fs.writeFileSync(store.aepPath(f.project, id), id);
+        }
+        const result = await revertToCheckpoint(ids[0], { projectPath: f.project, branchBeforeRevert: true },
+            { ...context(null), workDir: f.root }, {
+                getCheckpointStore: () => store,
+                executeJsx: async ({ code, projectRestorePhase }) => {
+                    if (projectRestorePhase) {
+                        assert.equal(store.references.size, 1);
+                        return reply({ ok: true, openedPath: f.project });
+                    }
+                    fs.copyFileSync(f.project, JSON.parse(/var dstPath = (.+);/.exec(code)[1]));
+                    return reply({ ok: true, sourceProjectPath: f.project });
+                },
+            });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(fs.readFileSync(f.project, 'utf8'), ids[0]);
+        assert.equal(fs.readFileSync(store.lookupAep(f.project, result.branchedFromId), 'utf8'), 'changed');
+        assert.equal(store.references.size, 0);
+        assert.deepEqual(store.prune(f.project), [ids[0]]);
+    }
+});
+
 test('ae_revert closes, atomically replaces, opens, and returns the Python-shaped result', async function () {
     const f = fixture();
     const codes = [];

@@ -176,6 +176,10 @@ function createInstanceService(options) {
         if (action === 'reconcile') {
             const evidence = observations.get(args.observation_id);
             const state = workspaces.inspect();
+            if (context?.conversation && state.uncertain?.details?.ownerId
+                && state.uncertain.details.ownerId !== context.conversation.id) {
+                throw failure('CONTEXT_CONFLICT', 'Reconcile from the original conversation.');
+            }
             const prior = state.uncertain && state.uncertain.project;
             // A replaced project invalidates the old owner binding. A fresh reader may
             // observe it, but only that original uncertain owner can confirm recovery.
@@ -198,6 +202,10 @@ function createInstanceService(options) {
         }
         if (action === 'release') {
             value = await workspaces.release(args.context_id);
+            jobs?.closeOwner(args.context_id);
+            for (const [key, bound] of defaults) {
+                if (bound.contextId === args.context_id) defaults.delete(key);
+            }
             if (context && context.session && context.session.workContextId === args.context_id) context.session.workContextId = null;
         } else if (action === 'transfer') {
             if (args.target_context_id) value = publicContext(await workspaces.transfer(args.context_id, args.target_context_id));
@@ -324,6 +332,14 @@ function createInstanceService(options) {
         if (!accepting) return { result: textResult({ ok: false, code: 'OWNER_CLOSED', error: 'This project owner stopped accepting requests.' }, true) };
         const args = params.arguments || {};
         const name = params.name;
+        const turn = context.conversation && workspaces?.inspect().activeTurn;
+        if (turn?.recoveryOnly && turn.ownerId === context.conversation.id
+            && !(['ae_read', 'ae_previewFrame', 'ae_status'].includes(name)
+                || (name === 'ae_workspace' && ['inspect', 'reconcile'].includes(args.action))
+                || (name === 'ae_instances' && (!args.action || args.action === 'list'))
+                || (name === 'ae_skillUse' && args.execute !== true))) {
+            throw failure('RESULT_UNKNOWN', 'This turn is for readback and reconciliation only. Start a new turn after verification.');
+        }
         if (['ae_instances', 'ae_workspace'].includes(name)) return invoke(context);
         const selected = contextInstanceId(args.context_id);
         if (selected && selected !== instanceId) {
@@ -332,6 +348,10 @@ function createInstanceService(options) {
                 if (denied) return { result: textResult(denied, true) };
             }
             return { result: await router.call(selected, params) };
+        }
+        if (name === 'ae_status') {
+            if (args.context_id) workspaces.getContext(args.context_id);
+            return invoke(context);
         }
         if (!projectTool(name, args)) return invoke(context);
         const write = changesProject(name, args);

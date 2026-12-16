@@ -21,8 +21,8 @@ function validateRequest(request) {
         if (error) throw new Error(error);
         if (!['project', 'comps'].includes(normalized.target) && !normalized.comp) throw new Error('snapshot reads require an explicit composition');
     } else {
-        const allowed = Object.keys(preview.definition.inputSchema.properties);
-        if (Object.keys(args).some((key) => !allowed.includes(key))) throw new Error('unsupported preview argument');
+        preview.validateArgs(args);
+        if (args.times && !args.times.length) throw new Error('snapshot previews require nonempty times');
         if (args.out_dir !== undefined) throw new Error('read jobs manage their preview output directory');
         if (!/^\d+$/.test(String(args.comp_id || ''))) throw new Error('snapshot previews require an explicit comp_id');
         const hasTime = args.time !== undefined || Array.isArray(args.times) && args.times.length > 0 || args.range;

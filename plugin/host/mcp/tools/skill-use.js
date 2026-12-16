@@ -97,11 +97,13 @@ function pathText(filePath) {
 }
 
 function assertSkillPlanCurrent(store, plan) {
-    const current = skillPlan(store.resolveSkill(plan.artifactId), plan.normalizedArgs);
-    if (current.planHash !== plan.planHash || current.contentHash !== plan.contentHash) {
+    const record = store.resolveSkill(plan.artifactId);
+    const current = skillPlan(record, plan.normalizedArgs);
+    if (record.skill.template_type !== 'jsx' || current.name !== plan.name
+        || current.planHash !== plan.planHash || current.contentHash !== plan.contentHash) {
         throw new Error('skill changed after approval');
     }
-    return current;
+    return { ...current, record };
 }
 
 async function call(args, context, deps) {
@@ -109,11 +111,13 @@ async function call(args, context, deps) {
         if (args.execute === true) return invalid('`name` is required when `execute` is true');
         try {
             const includeTemplates = args.include_templates === true;
+            const store = library(deps);
+            const usage = store.readSkillUsage?.();
             return {
                 result: textResult({
                     ok: true,
-                    skills: library(deps).listSkills().map(function (record) {
-                        return library(deps).skillMeta(record, includeTemplates);
+                    skills: store.listSkills().map(function (record) {
+                        return store.skillMeta(record, includeTemplates, usage);
                     }),
                 }),
             };
@@ -160,7 +164,7 @@ async function call(args, context, deps) {
         }), deps);
         if (denied) return { result: textResult(denied, true) };
         const current = assertSkillPlanCurrent(store, plan);
-        const fresh = store.resolveSkill(current.name);
+        const fresh = current.record;
         const execution = await deps.executeJsx({
             code: renderText(fresh.skill.template, current.normalizedArgs, false),
             undoGroup: 'Tool Library: ' + fresh.skill.name,

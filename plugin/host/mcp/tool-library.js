@@ -600,7 +600,7 @@ class ToolLibrary {
         }
     }
 
-    skillUsage(record) {
+    skillUsage(record, snapshot) {
         if (record && record.artifact && record.artifact.source.type !== 'bundled'
             && record.artifact.source.type !== 'legacy') {
             return {
@@ -608,7 +608,7 @@ class ToolLibrary {
                 lastUsedAt: record.artifact.lastUsedAt,
             };
         }
-        const usage = this.readSkillUsage()[this.skillUsageId(record)];
+        const usage = (snapshot || this.readSkillUsage())[this.skillUsageId(record)];
         return usage || { useCount: 0, lastUsedAt: null };
     }
 
@@ -744,7 +744,7 @@ class ToolLibrary {
         }).filter(Boolean);
     }
 
-    listSkills() {
+    listSkills(name) {
         const merged = new Map();
         // Apply sources from least to most authoritative so collisions always
         // resolve library prompt-skill > legacy user directory > bundled skill.
@@ -755,9 +755,9 @@ class ToolLibrary {
             merged.set(record.skill.name, record);
         });
         this.list({ statuses: ['saved', 'pinned'] }).filter(function (summary) {
-            return summary.kind === 'prompt-skill';
+            return summary.kind === 'prompt-skill' && (!name || summary.name === name);
         }).reverse().forEach(function (summary) {
-            const artifact = this.getArtifact(summary.id);
+            const artifact = this.readIndexedArtifact(summary);
             merged.set(artifact.name, skillRecordFromArtifact(artifact));
         }, this);
         return Array.from(merged.values()).sort(function (left, right) {
@@ -879,7 +879,7 @@ class ToolLibrary {
         if (/^(?:user|legacy|builtin:skill):/.test(identifier)) {
             const artifact = this.getArtifact(identifier);
             const active = artifact.status === 'saved' || artifact.status === 'pinned';
-            const libraryPrompt = artifact.source.type === 'user' && artifact.kind === 'prompt-skill';
+            const libraryPrompt = ['user', 'imported'].includes(artifact.source.type) && artifact.kind === 'prompt-skill';
             const directorySkill = (artifact.source.type === 'bundled' || artifact.source.type === 'legacy')
                 && (artifact.kind === 'jsx' || artifact.kind === 'prompt-skill');
             if (!active || (!libraryPrompt && !directorySkill)) {
@@ -889,7 +889,7 @@ class ToolLibrary {
         }
         const normalized = identifier.replace(/^builtin:skill:/, '');
         if (!normalized) throw new Error('invalid skill name');
-        const record = this.listSkills().find(function (item) { return item.skill.name === normalized; });
+        const record = this.listSkills(normalized).find(function (item) { return item.skill.name === normalized; });
         if (!record) {
             if (!SKILL_NAME.test(normalized)) throw new Error('invalid skill name');
             throw new Error('skill not found: ' + normalized);
@@ -903,8 +903,8 @@ class ToolLibrary {
         return skill;
     }
 
-    skillMeta(record, includeTemplate) {
-        const usage = this.skillUsage(record);
+    skillMeta(record, includeTemplate, usageSnapshot) {
+        const usage = this.skillUsage(record, usageSnapshot);
         const meta = {
             name: record.skill.name,
             description: record.skill.description,
@@ -955,6 +955,10 @@ class ToolLibrary {
     renderPlan(plan) {
         const current = this.assertPlanCurrent(plan);
         const artifact = this.getArtifact(current.artifactId);
+        if (artifact.contentHash !== current.contentHash) throw new Error('tool changed after approval');
+        if (artifact.source.type === 'chat-tool-call' && Object.keys(artifact.argsSchema).length === 0) {
+            return artifact.content;
+        }
         return renderText(artifact.content, current.normalizedArgs, false);
     }
 
@@ -1031,9 +1035,31 @@ class ToolLibrary {
         return this.removeArtifact(id);
     }
 
-    clearCandidates() {
-        const ids = this.list({ statuses: ['candidate'] }).map(function (item) { return item.id; });
-        ids.forEach(function (id) { this.deleteManagedArtifact(id); }, this);
+    clearCandidates(selected) {
+        const index = this.readIndex();
+        const candidates = index.artifacts.filter(entry => entry.status === 'candidate'
+            && (!selected || selected.has(entry.id))).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+        const ids = candidates.map(entry => entry.id);
+        if (!ids.length) return { removedIds: [], count: 0 };
+        const removed = new Set(ids);
+        const next = { ...index, revision: index.revision + 1,
+            artifacts: index.artifacts.filter(entry => !removed.has(entry.id)) };
+        assertSecretFree(next, 'index.json');
+        const originals = candidates.map(entry => {
+            if (!USER_ID.test(entry.id)) throw new Error('only user library artifacts can be managed');
+            return { file: this.artifactPath(entry.id), data: canonicalJson(this.readIndexedArtifact(entry)) + '\n' };
+        });
+        let deleted = 0;
+        try {
+            for (const item of originals) {
+                fs.unlinkSync(item.file);
+                deleted += 1;
+            }
+            atomicWrite(this.indexPath, canonicalJson(next) + '\n');
+        } catch (error) {
+            for (const item of originals.slice(0, deleted)) atomicWrite(item.file, item.data);
+            throw error;
+        }
         return { removedIds: ids, count: ids.length };
     }
 

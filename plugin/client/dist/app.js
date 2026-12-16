@@ -20613,7 +20613,7 @@
   // package.json
   var package_default = {
     name: "ae-mcp-panel",
-    version: "0.11.2",
+    version: "0.11.3",
     private: true,
     type: "module",
     scripts: {
@@ -23868,7 +23868,7 @@
     if (!mcp || typeof mcp.callTool !== "function") {
       throw new Error("MCP client is unavailable");
     }
-    const listResult = await mcp.callTool("ae.checkpoint", { action: "list", limit: 1 });
+    const listResult = await mcp.callTool("ae_checkpoint", { action: "list", limit: 1 });
     const listed = parseToolPayload(listResult);
     if (listResult && listResult.isError || listed && listed.ok === false) {
       throw new Error(listed && listed.error || "Checkpoint list failed");
@@ -23879,7 +23879,7 @@
     if (!checkpointId) {
       throw new Error("No checkpoint available to revert");
     }
-    const revertResult = await mcp.callTool("ae.revert", {
+    const revertResult = await mcp.callTool("ae_revert", {
       checkpoint_id: checkpointId,
       branch_before_revert: branchBeforeRevert
     });
@@ -29448,7 +29448,7 @@ Refresh, reconnect, or start a new session as this client requires, then call ae
   // src/cep/mcpClient.js
   init_cep_runtime_inject();
   var MCP_PROTOCOL_VERSION = "2025-06-18";
-  var PANEL_VERSION = "0.11.2";
+  var PANEL_VERSION = "0.11.3";
   function defaultFetch() {
     if (globalThis.window && globalThis.window.fetch) {
       return globalThis.window.fetch.bind(globalThis.window);
@@ -38509,7 +38509,9 @@ ${command}`
     let activeId = null;
     let activeMeta = null;
     let latestEntries = [];
-    let dirty = false;
+    let transcriptDirty = false;
+    let refDirty = false;
+    let loadedRevision = null;
     let timer = null;
     let booted = false;
     let operationTail = Promise.resolve();
@@ -38556,6 +38558,10 @@ ${command}`
       else index.sessions.push(value);
     }
     function saveIndex() {
+      var _a;
+      const writing = transcriptDirty && Boolean(activeMeta);
+      let conflictId = null;
+      let savedActive = false;
       try {
         const next = {
           ...index,
@@ -38567,38 +38573,69 @@ ${command}`
         };
         if (typeof store.mutateIndex === "function") {
           const previous = new Map(persistedIndex.sessions.map((meta) => [meta.id, meta]));
-          const proposed = new Map(next.sessions.map((meta) => [meta.id, meta]));
           index = validIndex(store.mutateIndex((latest) => {
             const merged = new Map(latest.sessions.map((meta) => [meta.id, meta]));
-            for (const id of previous.keys()) if (!proposed.has(id)) merged.delete(id);
-            for (const [id, value] of proposed) {
+            for (const value of next.sessions) {
+              const { id } = value;
               const before = previous.get(id);
-              if (before && !merged.has(id)) continue;
+              const current = merged.get(id);
+              if (id === activeId && (writing || refDirty)) {
+                const revision = current ? current.transcriptRevision || 0 : null;
+                if (revision !== loadedRevision) {
+                  if (!writing) continue;
+                  conflictId = `chat-${uuid()}`;
+                  if (conflictId === id || merged.has(conflictId)) throw new Error("Session copy ID collision");
+                  merged.set(conflictId, {
+                    ...value,
+                    id: conflictId,
+                    transcriptRevision: 1,
+                    createdAt: isoTime(now),
+                    archived: false,
+                    title: (deps.conflictTitle || "Conflict copy") + " \xB7 " + (value.title || id),
+                    titleSource: "manual"
+                  });
+                  continue;
+                }
+                value.transcriptRevision = (revision || 0) + 1;
+                savedActive = true;
+              } else if (!current && (before || id === activeId && loadedRevision !== null)) continue;
               const patch = {};
               for (const key of Object.keys(value)) {
                 if (!before || JSON.stringify(before[key]) !== JSON.stringify(value[key])) patch[key] = value[key];
               }
               if (Object.keys(patch).length) merged.set(id, { ...merged.get(id), ...patch });
             }
-            return {
-              ...latest,
-              sessions: [...merged.values()],
-              activeId: next.activeId !== persistedIndex.activeId ? next.activeId : latest.activeId
-            };
-          }));
+            let selected = next.activeId !== persistedIndex.activeId ? next.activeId : latest.activeId;
+            if (writing) selected = conflictId || activeId;
+            return { ...latest, sessions: [...merged.values()], activeId: merged.has(selected) ? selected : null };
+          }, { entries: writing ? latestEntries : null }));
+          if (conflictId) activeId = conflictId;
           if (activeMeta) {
-            const saved = index.sessions.find((meta) => meta.id === activeMeta.id);
-            if (saved) activeMeta = { ...clone4(saved), touched: activeMeta.touched };
+            const saved = currentIndexMeta();
+            if (saved && (savedActive || conflictId || loadedRevision === null || (saved.transcriptRevision || 0) === loadedRevision)) {
+              activeMeta = { ...clone4(saved), touched: activeMeta.touched };
+              loadedRevision = saved.transcriptRevision || 0;
+            }
           }
-        } else store.saveIndex(next);
+        } else {
+          if (writing) store.saveTranscript(activeId, latestEntries);
+          store.saveIndex(next);
+        }
         persistedIndex = clone4(index);
         indexRetryCount = 0;
-        dirty = false;
+        transcriptDirty = false;
+        refDirty = false;
+        if (conflictId) {
+          report("Session conflict", "Saved local changes as a separate chat");
+          (_a = deps.onConflict) == null ? void 0 : _a.call(deps, conflictId);
+        }
       } catch (error) {
-        dirty = true;
         report("Session index save failed", error);
         if (error.code === "SESSION_STORE_BUSY" && indexRetryCount++ < 3) {
-          scheduleTimeout(saveIndex, 100);
+          scheduleTimeout(() => {
+            saveIndex();
+            publish();
+          }, 100);
         }
       }
     }
@@ -38618,7 +38655,7 @@ ${command}`
       activeMeta.model = deps.currentModel() || null;
     }
     function persistActive() {
-      if (!activeMeta || !activeId) return false;
+      if (!activeMeta || !activeId || !transcriptDirty && !refDirty) return false;
       if (!activeMeta.workDir && deps.currentWorkDir) activeMeta.workDir = deps.currentWorkDir() || null;
       const currentRef = backendRef(
         typeof deps.getBackendRef === "function" ? deps.getBackendRef() : null
@@ -38626,24 +38663,11 @@ ${command}`
       if (currentRef) activeMeta.backendRef = currentRef;
       refreshActiveModel();
       refreshActiveMeta();
-      if (!materialized()) {
-        if (index.activeId === activeId) {
-          index.activeId = null;
-          saveIndex();
-        }
-        return false;
-      }
-      try {
-        store.saveTranscript(activeId, latestEntries);
-      } catch (error) {
-        dirty = true;
-        report("Session transcript save failed", error);
-      }
       upsertActiveMeta();
       index.activeId = activeId;
       saveIndex();
       publish();
-      return true;
+      return !transcriptDirty && !refDirty;
     }
     function clearDebounce() {
       if (timer === null) return;
@@ -38686,24 +38710,24 @@ ${command}`
     async function switchAway() {
       clearDebounce();
       await Promise.resolve(deps.stopActiveTurn && deps.stopActiveTurn());
+      persistActive();
+      if (transcriptDirty || refDirty) throw new Error("Save the current chat before switching");
       await Promise.resolve(deps.resetActiveBackend && deps.resetActiveBackend());
       await Promise.resolve(deps.cancelPendingUi && deps.cancelPendingUi());
       persistActive();
+      if (transcriptDirty || refDirty) throw new Error("Save the current chat before switching");
     }
     async function createSessionInternal() {
-      if (activeMeta) {
-        persistActive();
-        await switchAway();
-      }
-      activeMeta = await newMeta();
+      const draft = await newMeta();
+      if (activeMeta) await switchAway();
+      await bindSession(draft);
+      activeMeta = draft;
       activeId = activeMeta.id;
+      loadedRevision = null;
       latestEntries = [];
       index.activeId = null;
       saveIndex();
       if (typeof deps.setEntries === "function") deps.setEntries([]);
-      if (typeof deps.rotateHostConversation === "function") {
-        await Promise.resolve(deps.rotateHostConversation(activeId, { workDir: activeMeta.workDir }));
-      }
       publish();
       return activeId;
     }
@@ -38725,6 +38749,7 @@ ${command}`
       }
       activeId = meta.id;
       activeMeta = { ...clone4(meta), touched: true };
+      loadedRevision = meta.transcriptRevision || 0;
       let transcript = null;
       try {
         transcript = store.loadTranscript(activeId);
@@ -38743,33 +38768,39 @@ ${command}`
       publish();
       return snapshot();
     }
+    async function bindSession(target, restore = false) {
+      var _a, _b, _c, _d, _e, _f;
+      let rotated = false;
+      try {
+        if (target.backend !== deps.currentBackend()) await ((_a = deps.selectBackend) == null ? void 0 : _a.call(deps, target.backend));
+        const transcript = restore ? store.loadTranscript(target.id) : null;
+        if (restore && !transcript && target.entryCount > 0) throw new Error("Session transcript unavailable");
+        const entries = sanitizeRestored(transcript == null ? void 0 : transcript.entries);
+        await ((_b = deps.rotateHostConversation) == null ? void 0 : _b.call(deps, target.id, { workDir: target.workDir }));
+        rotated = true;
+        await ((_c = deps.adoptBackendRef) == null ? void 0 : _c.call(deps, target.backend, backendRef(target.backendRef)));
+        return entries;
+      } catch (error) {
+        if (activeMeta) {
+          if (activeMeta.backend !== deps.currentBackend()) await ((_d = deps.selectBackend) == null ? void 0 : _d.call(deps, activeMeta.backend));
+          await ((_e = deps.adoptBackendRef) == null ? void 0 : _e.call(deps, activeMeta.backend, backendRef(activeMeta.backendRef)));
+          if (rotated) await ((_f = deps.rotateHostConversation) == null ? void 0 : _f.call(deps, activeId, { workDir: activeMeta.workDir }));
+        }
+        throw error;
+      }
+    }
     async function switchToInternal(id) {
-      const target = index.sessions.find((meta) => meta.id === id);
+      var _a;
+      const target = (store.mutateIndex ? store.loadIndex() : index).sessions.find((meta) => meta.id === id);
       if (!target) throw new Error(`Unknown session: ${id}`);
       if (id === activeId) return snapshot();
-      if (activeMeta) {
-        persistActive();
-        await switchAway();
-      }
-      if (target.backend !== deps.currentBackend() && typeof deps.selectBackend === "function") {
-        await Promise.resolve(deps.selectBackend(target.backend));
-      }
-      let transcript = null;
-      try {
-        transcript = store.loadTranscript(target.id);
-      } catch (error) {
-        report("Session transcript load failed", error);
-      }
-      latestEntries = sanitizeRestored(transcript && transcript.entries);
-      if (typeof deps.setEntries === "function") deps.setEntries(clone4(latestEntries));
-      if (typeof deps.adoptBackendRef === "function") {
-        await Promise.resolve(deps.adoptBackendRef(target.backend, backendRef(target.backendRef)));
-      }
-      if (typeof deps.rotateHostConversation === "function") {
-        await Promise.resolve(deps.rotateHostConversation(target.id, { workDir: target.workDir }));
-      }
+      if (activeMeta) await switchAway();
+      const entries = await bindSession(target, true);
       activeId = target.id;
       activeMeta = { ...clone4(target), touched: true };
+      loadedRevision = target.transcriptRevision || 0;
+      latestEntries = entries;
+      (_a = deps.setEntries) == null ? void 0 : _a.call(deps, clone4(latestEntries));
       refreshActiveMeta();
       index.activeId = activeId;
       saveIndex();
@@ -38779,42 +38810,39 @@ ${command}`
     function recordEntries(entries, event) {
       if (!activeMeta) return;
       latestEntries = clone4(Array.isArray(entries) ? entries : []);
+      if (!materialized()) return;
       activeMeta.updatedAt = isoTime(now);
       refreshActiveModel();
       refreshActiveMeta();
-      if (latestEntries.length) upsertActiveMeta();
-      dirty = true;
+      upsertActiveMeta();
+      transcriptDirty = true;
       publish();
       schedulePersist((event == null ? void 0 : event.type) === "turn-end" || (event == null ? void 0 : event.type) === "error");
     }
     function recordBackendRef(ref) {
       if (!activeMeta) return;
-      activeMeta.backendRef = backendRef(ref);
+      const next = backendRef(ref);
+      if (JSON.stringify(next) === JSON.stringify(activeMeta.backendRef) && !transcriptDirty) return;
+      activeMeta.backendRef = next;
       activeMeta.updatedAt = isoTime(now);
       activeMeta.touched = true;
       upsertActiveMeta();
       index.activeId = activeId;
-      dirty = true;
+      refDirty = true;
       saveIndex();
       publish();
     }
     function rename(id, title) {
       const value = String(title || "").trim();
-      const meta = id === activeId ? activeMeta : index.sessions.find((candidate) => candidate.id === id);
+      const meta = index.sessions.find((candidate) => candidate.id === id) || (id === activeId ? activeMeta : null);
       if (!meta) return false;
-      meta.title = value || null;
-      meta.titleSource = "manual";
-      meta.updatedAt = isoTime(now);
+      const fields = { title: value || null, titleSource: "manual", updatedAt: isoTime(now) };
+      Object.assign(meta, fields);
       if (id === activeId) {
-        meta.touched = true;
-        activeMeta = meta;
+        Object.assign(activeMeta, fields, { touched: true });
+        if (meta === activeMeta) upsertActiveMeta();
+        index.activeId = id;
       }
-      upsertActiveMeta();
-      if (id !== activeId) {
-        const position = index.sessions.findIndex((candidate) => candidate.id === id);
-        index.sessions[position] = clone4(meta);
-      }
-      if (id === activeId) index.activeId = id;
       saveIndex();
       publish();
       return true;
@@ -38842,10 +38870,40 @@ ${command}`
       return true;
     }
     async function removeInternal(id) {
-      const meta = id === activeId ? activeMeta || currentIndexMeta() : index.sessions.find((candidate) => candidate.id === id);
+      let meta = id === activeId ? activeMeta : index.sessions.find((item) => item.id === id);
       if (!meta) return null;
+      if (transcriptDirty || refDirty) {
+        const originalId = activeId;
+        flush();
+        if (transcriptDirty || refDirty) throw new Error("Save the current chat before deleting");
+        if (originalId !== activeId) throw new Error("Session changed in another panel. Review both copies before deleting.");
+        if (id === activeId) meta = activeMeta;
+      }
       const ref = backendRef(meta.backendRef);
+      if (store.mutateIndex && id === activeId) {
+        const current = store.loadIndex().sessions.find((item) => item.id === id);
+        if ((current == null ? void 0 : current.transcriptRevision) !== meta.transcriptRevision) throw new Error("Session changed in another panel.");
+      }
       if (id === activeId) await createSessionInternal();
+      if (store.mutateIndex) {
+        index = validIndex(store.mutateIndex((latest) => {
+          const current = latest.sessions.find((item) => item.id === id);
+          if (!current || current.transcriptRevision !== meta.transcriptRevision) {
+            throw new Error("Session changed in another panel. Reload before deleting.");
+          }
+          return {
+            ...latest,
+            sessions: latest.sessions.filter((item) => item.id !== id),
+            activeId: latest.activeId === id ? null : latest.activeId
+          };
+        }, { deleteId: id }));
+        persistedIndex = clone4(index);
+        publish();
+        return index.sessions.some((item) => {
+          var _a;
+          return ref && ((_a = item.backendRef) == null ? void 0 : _a.kind) === ref.kind && item.backendRef.id === ref.id;
+        }) ? null : ref;
+      }
       try {
         store.deleteTranscript(id);
       } catch (error) {
@@ -38982,12 +39040,11 @@ ${command}`
         return null;
       }
     }
-    function writeAtomic2(file, value) {
+    function writeTextAtomic(file, text) {
       const temp = `${file}.${writerId}-${Date.now()}-${nonce += 1}.tmp`;
       try {
         fs.mkdirSync(sessionsRoot, { recursive: true });
-        fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}
-`, "utf8");
+        fs.writeFileSync(temp, text, "utf8");
         try {
           fs.chmodSync(temp, 384);
         } catch {
@@ -39004,6 +39061,10 @@ ${command}`
         }
         throw sessionStoreError(error);
       }
+    }
+    function writeAtomic2(file, value) {
+      writeTextAtomic(file, `${JSON.stringify(value, null, 2)}
+`);
     }
     function transcriptFile(id) {
       const value = String(id || "");
@@ -39030,7 +39091,7 @@ ${command}`
       writeAtomic2(indexFile, value);
       return clone5(value);
     }
-    function mutateIndex(update) {
+    function mutateIndex(update, { entries, deleteId } = {}) {
       fs.mkdirSync(sessionsRoot, { recursive: true });
       try {
         fs.writeFileSync(lockFile, writerId, { flag: "wx", mode: 384 });
@@ -39044,7 +39105,20 @@ ${command}`
       }
       try {
         const latest = loadIndex();
-        return saveIndex(update(latest) || latest);
+        const next = update(latest) || latest;
+        if (!entries && !deleteId) return saveIndex(next);
+        const id = deleteId || next.activeId;
+        const file = transcriptFile(id);
+        const previous = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+        if (deleteId) deleteTranscript(id);
+        else saveTranscript(id, entries);
+        try {
+          return saveIndex(next);
+        } catch (error) {
+          if (previous === null) deleteTranscript(id);
+          else writeTextAtomic(file, previous);
+          throw error;
+        }
       } finally {
         fs.unlinkSync(lockFile);
       }
@@ -39900,16 +39974,25 @@ ${draft.baseUrl}`)) return;
           return (_b = (_a2 = activeBackendInstanceRef.current) == null ? void 0 : _a2.reset) == null ? void 0 : _b.call(_a2);
         },
         cancelPendingUi: () => elicitationCoordinator.cancelAll(),
+        get conflictTitle() {
+          return langRef.current === "zh" ? "\u4F1A\u8BDD\u51B2\u7A81\u526F\u672C" : "Conflict copy";
+        },
+        onConflict: (sessionId) => {
+          chatSessionIdRef.current = sessionId;
+          setChatSessionId(sessionId);
+          runHostConversationSync(() => hostConversation.updatePolicy({ label: sessionId }));
+        },
         rotateHostConversation: (sessionId, context = {}) => {
-          resetAttachmentDraftSession(sessionId);
           hostConversation.closeConversation();
           if (statusRef.current.state === "ok") {
-            hostConversation.ensureConversation({
+            const bound = hostConversation.ensureConversation({
               label: sessionId,
               approvalTier: permissionModeRef.current,
               workDir: context.workDir || void 0
             });
+            if (!bound) throw new Error("Host conversation unavailable");
           }
+          resetAttachmentDraftSession(sessionId);
         },
         adoptBackendRef: (backend, ref) => {
           var _a2, _b;
@@ -39963,6 +40046,7 @@ ${draft.baseUrl}`)) return;
       hostConversation,
       stopActiveHostTurn,
       resetAttachmentDraftSession,
+      runHostConversationSync,
       sessionStore
     ]);
     sessionControllerRef.current = sessionController;
@@ -40403,20 +40487,20 @@ ${draft.baseUrl}`)) return;
       await switchChatSessionNow(id);
     }, [chatStreaming, sessionController]);
     const switchChatSessionNow = import_react49.default.useCallback(async (id) => {
+      var _a2;
       const target = sessionController.snapshot().sessions.find((meta) => meta.id === id);
       pendingSessionLoadRef.current = target ? { id, backend: target.backend } : { id, backend: null };
-      if (target) {
-        setSessionModel(target.model || null);
+      try {
+        const switched = await sessionController.switchTo(id);
+        setSessionModel(((_a2 = switched.sessions.find((meta) => meta.id === id)) == null ? void 0 : _a2.model) || null);
         setSessionEffort(null);
         setSessionFast(null);
-      }
-      try {
-        await sessionController.switchTo(id);
         setChatStreaming(false);
         setThinkingActive(false);
         setTurnStage(null);
         setTurnProgress(null);
       } catch (error) {
+        pendingSessionLoadRef.current = null;
         pushLog("Session switch failed: " + ((error == null ? void 0 : error.message) || String(error)));
       } finally {
         if (!target || effectiveBackendRef.current === (target == null ? void 0 : target.backend)) {

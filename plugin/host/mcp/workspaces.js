@@ -130,9 +130,9 @@ class WorkspaceManager {
         return context;
     }
 
-    _idle() {
+    _idle(recoveryOwner) {
         if (this.pending || this.inflight || this.activeTurn || this.isDraining()) throw failure('WORKSPACE_BUSY', 'A turn or AE operation is active; ownership cannot change');
-        if (this.uncertain) throw failure('RESULT_UNKNOWN', 'A dispatched operation must be reconciled before ownership changes');
+        if (this.uncertain && this.uncertain.contextId !== recoveryOwner) throw failure('RESULT_UNKNOWN', 'A dispatched operation must be reconciled before ownership changes');
     }
 
     _settleWriter() {
@@ -144,7 +144,7 @@ class WorkspaceManager {
         const ownerId = activity.ownerId || contextId;
         if (activity.managedTurns && (!this.activeTurn || this.activeTurn.ownerId !== ownerId
             || this.activeTurn.turnId !== activity.turnId)) throw failure('TURN_INACTIVE', 'The panel turn has ended');
-        if (this.isDraining() || (this.activeTurn && this.activeTurn.ownerId !== ownerId)) {
+        if (this.isDraining() || (this.activeTurn && (this.activeTurn.recoveryOnly || this.activeTurn.ownerId !== ownerId))) {
             throw failure('WORKSPACE_BUSY', 'Another turn or a draining AE operation still owns this project');
         }
         this.writer = contextId;
@@ -152,9 +152,16 @@ class WorkspaceManager {
 
     async startTurn(contextId, ownerId, turnId) {
         if (this.activeTurn && this.activeTurn.ownerId === ownerId && this.activeTurn.turnId === turnId) return;
-        this._idle();
+        const recovering = this.uncertain && this.uncertain.contextId === contextId
+            && this.uncertain.details.ownerId === ownerId;
+        this._idle(recovering ? contextId : null);
         return this._enqueue(async () => {
             await this._refresh();
+            if (recovering) {
+                this._context(contextId, true, true);
+                this.activeTurn = { contextId, ownerId, turnId, recoveryOnly: true };
+                return;
+            }
             this._claim(contextId, { ownerId });
             this.activeTurn = { contextId, ownerId, turnId };
         });
@@ -235,10 +242,10 @@ class WorkspaceManager {
             if (write) this._claim(contextId, activity);
             try {
                 const result = await callback(clone(context));
-                if (write && unknownOutcome(result)) this.markUncertain(contextId, { reason: 'dispatched result is unknown' });
+                if (write && unknownOutcome(result)) this.markUncertain(contextId, { reason: 'dispatched result is unknown', ownerId: activity?.ownerId });
                 return result;
             } catch (error) {
-                if (write && unknownOutcome(error)) this.markUncertain(contextId, { reason: error.message || 'dispatched result is unknown' });
+                if (write && unknownOutcome(error)) this.markUncertain(contextId, { reason: error.message || 'dispatched result is unknown', ownerId: activity?.ownerId });
                 throw error;
             }
         });

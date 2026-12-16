@@ -113,6 +113,189 @@ test('two panel stores serialize index mutations and keep unrelated session chan
   assert.equal(fs.existsSync(path.join(root, 'sessions', 'index.json.lock')), false);
 });
 
+async function sharedChat(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ae-shared-chat-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const platform = { fs, paths: { configRoot: root, join: (parts) => path.join(...parts) } };
+  const store = createSessionStore({ platform });
+  const logs = [];
+  let sequence = 0;
+  function panel() {
+    return createSessionController({
+      store: createSessionStore({ platform }), uuid: () => String(++sequence), now: () => 100,
+      deps: { currentBackend: () => 'codex', currentChannel: () => 'cli',
+        currentModel: () => 'model', log: line => logs.push(line) },
+    });
+  }
+  function edit(controller, ...texts) {
+    controller.recordEntries(texts.map(text => ({ type: 'user-text', text })), { type: 'turn-end' });
+  }
+  const a = panel();
+  await a.boot();
+  edit(a, 'original');
+  const id = a.snapshot().activeId;
+  const b = panel();
+  await b.boot();
+  assert.equal(b.snapshot().activeId, id);
+  const texts = key => store.loadTranscript(key)?.entries.map(entry => entry.text);
+  return { store, id, a, b, edit, texts, logs, root };
+}
+
+test('idle flush and switching away cannot overwrite newer messages or resurrect a deleted chat', async t => {
+  const { store, id, a, b, edit, texts } = await sharedChat(t);
+  edit(a, 'original', 'new');
+  b.flush();
+  assert.deepEqual(texts(id), ['original', 'new']);
+  assert.equal(store.loadIndex().sessions[0].entryCount, 2);
+  await a.remove(id);
+  b.flush();
+  b.flush();
+  await b.createSession();
+  assert.equal(texts(id), undefined);
+  assert.deepEqual(store.loadIndex().sessions, []);
+});
+
+test('same-chat edits preserve both histories even with equal timestamps or a concurrent deletion', async t => {
+  for (const deleted of [false, true]) {
+    const { store, id, a, b, edit, texts, logs } = await sharedChat(t);
+    if (deleted) await a.remove(id);
+    else edit(a, 'original', 'panel A');
+    b.recordEntries([{ type: 'user-text', text: 'panel B' }]);
+    b.recordBackendRef({ kind: 'codex-thread', id: 'thread-b' });
+    b.flush();
+    const copyId = b.snapshot().activeId;
+    assert.notEqual(copyId, id);
+    assert.deepEqual(texts(copyId), ['panel B']);
+    edit(b, 'panel B', 'continued');
+    assert.deepEqual(texts(copyId), ['panel B', 'continued']);
+    assert.deepEqual(texts(id), deleted ? undefined : ['original', 'panel A']);
+    const index = store.loadIndex();
+    assert.equal(index.sessions.length, deleted ? 1 : 2);
+    assert.equal(index.sessions.find(s => s.id === copyId).backendRef.id, 'thread-b');
+    assert.equal(index.sessions.find(s => s.id === id)?.backendRef ?? null, null);
+    assert.ok(logs.some(line => /conflict/i.test(line)));
+  }
+});
+
+test('a stale delete cannot remove another panel’s newer transcript', async t => {
+  const { store, id, a, b, edit, texts } = await sharedChat(t);
+  edit(a, 'original', 'new');
+  await assert.rejects(b.remove(id), /changed/i);
+  assert.deepEqual(texts(id), ['original', 'new']);
+  assert.equal(store.loadIndex().sessions[0].id, id);
+  assert.equal(b.snapshot().activeId, id);
+});
+
+test('a pending local edit that forks during delete cannot delete either history', async t => {
+  const { id, a, b, edit, texts } = await sharedChat(t);
+  edit(a, 'original', 'panel A');
+  b.recordEntries([{ type: 'user-text', text: 'panel B' }]);
+  await assert.rejects(b.remove(id), /both copies/);
+  assert.deepEqual(texts(id), ['original', 'panel A']);
+  assert.deepEqual(texts(b.snapshot().activeId), ['panel B']);
+});
+
+test('flushing a different draft cannot silently approve deletion of a newer chat revision', async t => {
+  const { id, a, b, edit, texts } = await sharedChat(t);
+  const draft = await b.createSession();
+  edit(a, 'changed in A');
+  b.recordEntries([{ type: 'user-text', text: 'draft in B' }]);
+  await assert.rejects(b.remove(id), /changed/i);
+  assert.deepEqual(texts(id), ['changed in A']);
+  assert.deepEqual(texts(draft), ['draft in B']);
+});
+
+test('a delayed backend reference alone cannot replace or resurrect another panel’s transcript', async t => {
+  const { store, id, a, b, edit, texts } = await sharedChat(t);
+  edit(a, 'original', 'new');
+  b.recordBackendRef({ kind: 'codex-thread', id: 'late' });
+  b.flush();
+  assert.deepEqual(texts(id), ['original', 'new']);
+  assert.equal(store.loadIndex().sessions[0].backendRef, null);
+  await a.remove(id);
+  b.recordBackendRef({ kind: 'codex-thread', id: 'later' });
+  b.flush();
+  assert.equal(texts(id), undefined);
+  assert.deepEqual(store.loadIndex().sessions, []);
+});
+
+test('a busy writer retries against the latest revision without leaking uncommitted entries', async t => {
+  const { store, id, a, b, edit, texts } = await sharedChat(t);
+  store.mutateIndex(latest => {
+    edit(b, 'waiting for lock');
+    assert.deepEqual(texts(id), ['original']);
+    return latest;
+  });
+  edit(a, 'written first');
+  for (let i = 0; i < 100 && b.snapshot().activeId === id; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(texts(id), ['written first']);
+  assert.deepEqual(texts(b.snapshot().activeId), ['waiting for lock']);
+});
+
+test('metadata merges cannot advance a stale transcript or roll back its on-disk revision', async t => {
+  const { store, id, a, b, edit, texts } = await sharedChat(t);
+  edit(a, 'original', 'new');
+  const revision = store.loadIndex().sessions[0].transcriptRevision;
+  b.rename(id, 'One');
+  b.rename(id, 'Two');
+  const saved = store.loadIndex().sessions[0];
+  assert.equal(saved.title, 'Two');
+  assert.equal(saved.entryCount, 2);
+  assert.equal(saved.transcriptRevision, revision);
+  edit(b, 'my change');
+  assert.notEqual(b.snapshot().activeId, id);
+  assert.deepEqual(texts(id), ['original', 'new']);
+});
+
+test('a legacy chat accepts its first edit and copies keep a shared provider thread on deletion', async () => {
+  const platform = createMemoryPlatform();
+  const store = createSessionStore({ platform });
+  const id = 'chat-legacy';
+  const ref = { kind: 'codex-thread', id: 'shared' };
+  store.saveTranscript(id, [{ type: 'user-text', text: 'old' }]);
+  store.saveIndex({ version: 1, activeId: id, sessions: [{ id, backend: 'codex', backendRef: ref }] });
+  let sequence = 0;
+  const conflicts = [];
+  const panel = () => createSessionController({ store, uuid: () => String(++sequence), deps: {
+    currentBackend: () => 'codex', currentModel: () => 'model', currentChannel: () => 'cli',
+    onConflict: key => conflicts.push(key),
+  } });
+  const a = panel();
+  const b = panel();
+  await a.boot();
+  await b.boot();
+  a.recordEntries([{ text: 'one' }], { type: 'turn-end' });
+  assert.equal(a.snapshot().activeId, id);
+  b.recordEntries([{ text: 'two' }], { type: 'turn-end' });
+  const copy = b.snapshot().activeId;
+  assert.deepEqual(conflicts, [copy]);
+  assert.match(b.snapshot().sessions.find(s => s.id === copy).title, /Conflict copy/);
+  assert.equal(await b.remove(copy), null);
+  assert.deepEqual(store.loadIndex().sessions[0].backendRef, ref);
+  assert.equal(store.loadTranscript(id).entries[0].text, 'one');
+});
+
+test('failure to commit index rolls back transcript writes and deletion under the lock', () => {
+  const platform = createMemoryPlatform();
+  const store = createSessionStore({ platform });
+  const id = 'chat-original';
+  store.saveIndex({ version: 1, activeId: id, sessions: [{ id }] });
+  const original = store.saveTranscript(id, [{ text: 'one' }]);
+  const rename = platform.fs.renameSync;
+  platform.fs.renameSync = (from, to) => {
+    if (to.endsWith('/index.json')) throw new Error('cannot commit');
+    assert.equal(platform.fs.existsSync('/home/test/.ae-mcp/sessions/index.json.lock'), true);
+    rename(from, to);
+  };
+  for (const operation of [{ entries: [{ text: 'two' }] }, { deleteId: id }]) {
+    assert.throws(() => store.mutateIndex(latest => latest, operation), /cannot commit/);
+    assert.deepEqual(store.loadTranscript(id), original);
+    assert.equal(platform.fs.existsSync('/home/test/.ae-mcp/sessions/index.json.lock'), false);
+  }
+});
+
 test('session store removes a failed atomic temp write and tags the error', () => {
   const platform = createMemoryPlatform();
   const store = createSessionStore({ platform });

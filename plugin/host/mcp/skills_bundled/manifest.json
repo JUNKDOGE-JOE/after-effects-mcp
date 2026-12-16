@@ -1,38 +1,38 @@
 {
   "schemaVersion": 1,
-  "productVersion": "0.9.0",
+  "productVersion": "0.11.3",
   "artifacts": [
     {
       "path": "ae-execution-guide.json",
-      "sha256": "b5c60044945299c2a7d3aa8e26c9a84ca866605ad40a22a8d45a6aaf7baab38c"
+      "sha256": "50512b88837be119aeb8744494fc4349666220c8c82a3b900415b18f89764e26"
     },
     {
       "path": "ease-and-timing.json",
-      "sha256": "d7b377e44958803b80c60e6ef928b6560b5db6947974adc15a87338f3a13e6f3"
+      "sha256": "11eb913bdf365bcc92dea8479160ca76c18534839613f451053ec4bb598ba6a8"
     },
     {
       "path": "extendscript-cookbook.json",
-      "sha256": "d9401ce4a85cd81204f30fc7a5495d20d273fd6ca3b4248e081386f2937e478e"
+      "sha256": "62ce5ef509284addf9f520c04b8c3881c0327ad7437a69e0a553df8df78414ad"
     },
     {
       "path": "glow-recipes.json",
-      "sha256": "3ca8864f176094c8a3715d4cb050bd13fe92f214bf422cfdb3e22fda0659d202"
+      "sha256": "3cba42c77ba32a59820d4bdc4af91ee90da801f673b9d3e33365c2fbbebd04b5"
     },
     {
       "path": "grade-stack.json",
-      "sha256": "9f9df8e3f61fec40603f3ddd6ceee42b7b679b244c9f92d3e7db4f940233df1c"
+      "sha256": "312fd4c2b5b89ea93a661ccdf9810fd42207233149b52d668a541da61b7237d0"
     },
     {
       "path": "kinetic-typography.json",
-      "sha256": "9850f7f2228caae9625aadbabec7510547e5fb2824365490862a95d0ade392fd"
+      "sha256": "45271072d15be4b21b28eeaa604b432fde38ee38d308b707708f37b38da4d942"
     },
     {
       "path": "project-organization.json",
-      "sha256": "7f50dcb65bab1531ae80a99a5ae3af3f724a7789567445abd32f3b1e2790e251"
+      "sha256": "efdaeb06fd612f89b4c8aba81fa47b5e4a166451b7904b8f950308abfa74d881"
     },
     {
       "path": "render-order.json",
-      "sha256": "2084545ae5559ffb86a5dd7451b4503866a478b718142d2dc9d4ff5830181e00"
+      "sha256": "447fd977303a613ebd9d49f4572a42e6bcc058aa6fc7de75d4b7f888fbccf6cb"
     }
   ]
 }

@@ -703,6 +703,48 @@ test('bundled and legacy synthetic artifacts never receive usage touches', async
     assert.deepEqual(touches, []);
 });
 
+test('ae_skillUse dispatches and attributes the approved JSX even when a prompt shadows its name', async t => {
+    for (const scenario of ['exact-id', 'shadow-during-approval', 'edited', 'changed-type']) {
+        const library = makeLibrary(t);
+        const skill = { name: 'approved-runner', template_type: 'jsx', template: 'var n = ${n};',
+            args_schema: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'] } };
+        library.writeSkill(skill);
+        const id = library.allSummaries().find(item => item.name === skill.name).id;
+        const shadow = () => library.saveArtifact(promptSkillArtifact({
+            name: skill.name, content: 'Render this text only', argsSchema: {},
+        }));
+        if (scenario === 'exact-id') shadow();
+        const scripts = [];
+        const usage = [];
+        let approvals = 0;
+        const tools = buildTools({
+            getToolLibrary: () => library,
+            approvals: { async request() {
+                approvals++;
+                if (scenario === 'shadow-during-approval') shadow();
+                if (scenario === 'edited') library.writeSkill({ ...skill, template: 'var n = 42;' });
+                if (scenario === 'changed-type') library.writeSkill({ ...skill, template_type: 'prompt' });
+                return 'accept';
+            } },
+            executeJsx: async input => {
+                scripts.push(input.code);
+                return { payload: { ok: true, result: '{"ok":true}' } };
+            },
+            recordMcpActivity(event) { if (event.operation === 'use') usage.push(event.artifactId); },
+        });
+        const { result } = await tools.call({ name: 'ae_skillUse', arguments: {
+            name: scenario === 'exact-id' ? id : skill.name, execute: true, args: { n: 7 },
+        } }, { ...toolContext(), policy: { approvalTier: 'manual' } });
+        assert.equal(approvals, 1);
+        const changed = scenario === 'edited' || scenario === 'changed-type';
+        assert.equal(result.structuredContent.ok, !changed, scenario);
+        assert.deepEqual(scripts, changed ? [] : ['var n = 7;'], scenario);
+        assert.deepEqual(usage, changed ? [] : [id]);
+        assert.equal(library.skillUsage(library.resolveSkill(id)).useCount, changed ? 0 : 1);
+        if (!changed) assert.equal(library.resolveSkill(skill.name).artifact.useCount, 0);
+    }
+});
+
 test('skillUse exposes only saved and pinned prompt-skill library artifacts', async (t) => {
     const library = makeLibrary(t);
     ['saved', 'pinned', 'candidate', 'archived', 'deprecated'].forEach(function (status, index) {
@@ -784,6 +826,52 @@ test('bundled execution guide advertises the Tool Library workflow and matches i
     assert.match(guide.template, /ae_toolSave/);
     assert.equal(entry.sha256, crypto.createHash('sha256').update(guideBytes).digest('hex'));
     assert.equal(makeLibrary(t).getArtifact('builtin:skill:ae-execution-guide').verified, true);
+});
+
+test('bundled prompts render through ae_skillUse and refer only to registered MCP tools', async t => {
+    const library = makeLibrary(t);
+    const tools = buildTools({ getToolLibrary: () => library });
+    const names = new Set(tools.list().map(tool => tool.name));
+    const prompts = new Map();
+    const unknown = new Set();
+    for (const entry of library.bundledManifest().artifacts) {
+        const name = path.basename(entry.path, '.json');
+        const id = 'builtin:skill:' + name;
+        const { result } = await tools.call({ name: 'ae_skillUse', arguments: { name: id } }, toolContext());
+        const prompt = result.structuredContent;
+        assert.equal(prompt.ok, true, name + ': ' + prompt.error);
+        assert.equal(prompt.template_type, 'prompt');
+        assert.equal(prompt.rendered, library.getArtifact(id).content);
+        prompts.set(name, prompt.rendered);
+        for (const ref of prompt.rendered.match(/\bae[._][A-Za-z][A-Za-z0-9_]*\b/g) || []) {
+            if (!names.has(ref)) unknown.add(name + ': ' + ref);
+        }
+    }
+    assert.deepEqual([...unknown], []);
+    const guide = prompts.get('ae-execution-guide');
+    for (const term of ['observation_id', 'reconcile', 'checkpoint_failure_id', 'checkpoint_continue',
+        'branch_before_revert', 'recoveryId', 'RECOVERY_RESTORE_UNAVAILABLE']) {
+        assert.ok(guide.includes(term), term);
+    }
+    assert.match(prompts.get('project-organization'), /include disabled, shy/i);
+    assert.doesNotMatch([...prompts.values()].join('\n'), /ae_validateExpressions\(\[/);
+});
+
+test('the execution guide example checks layer identity before writing through the JSX runtime', () => {
+    const vm = require('node:vm');
+    const guide = require('./skills_bundled/ae-execution-guide.json').template;
+    const sample = JSON.parse(/<!-- AE_EXEC_EXAMPLE -->\s*```json\s*([\s\S]+?)```/.exec(guide)[1]);
+    class CompItem {}
+    const comp = new CompItem();
+    const layer = { id: 999, enabled: true };
+    comp.layer = index => index === 2 ? layer : null;
+    const scope = vm.createContext({ CompItem, app: { project: { itemByID: id => id === 123 ? comp : null } } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../jsx/runtime.jsx'), 'utf8'), scope);
+    assert.throws(() => vm.runInContext(sample.code, scope), /Re-read/);
+    assert.equal(layer.enabled, true);
+    layer.id = 456;
+    assert.deepEqual(JSON.parse(vm.runInContext(sample.code, scope)), { layerId: 456, enabled: false });
+    assert.equal(layer.enabled, false);
 });
 
 test('all bundled skill descriptions use the three-sentence trigger template', () => {
@@ -874,6 +962,88 @@ test('library export only permits saved and pinned user artifacts', (t) => {
     assert.throws(function () {
         library.exportArtifact(library.legacyArtifacts()[0].id);
     }, /product-provided artifacts/i);
+});
+
+test('skill lists and named lookup share the index and avoid unrelated artifact reads', async t => {
+    const library = makeLibrary(t);
+    for (let i = 0; i < 50; i++) library.saveArtifact(promptSkillArtifact({
+        id: 'user:' + crypto.randomUUID(), name: 'review-' + i, content: 'prompt ' + i, argsSchema: {},
+    }));
+    let indexes = 0, artifacts = 0, usage = 0;
+    const readIndex = library.readIndex.bind(library), readArtifact = library.readIndexedArtifact.bind(library);
+    library.readIndex = () => { indexes++; return readIndex(); };
+    library.readIndexedArtifact = entry => { artifacts++; return readArtifact(entry); };
+    library.readSkillUsage = () => { usage++; return {}; };
+    const listed = await skillUse.call({}, toolContext(), { toolLibrary: library });
+    assert.equal(listed.result.structuredContent.skills.length, 58);
+    assert.deepEqual([indexes, artifacts, usage], [1, 50, 1]);
+    assert.equal(library.resolveSkill('ae-execution-guide').source, 'bundled');
+    assert.deepEqual([indexes, artifacts], [2, 50]);
+    assert.equal(library.resolveSkill('review-12').skill.template, 'prompt 12');
+    assert.deepEqual([indexes, artifacts], [3, 51]);
+});
+
+test('batch candidate clear validates every entry, updates once and restores files on index failure', t => {
+    const library = makeLibrary(t);
+    const saved = library.saveArtifact(artifact());
+    const rows = Array.from({ length: 20 }, (_, i) => library.saveArtifact(artifact({
+        id: 'user:' + crypto.randomUUID(), status: 'candidate', content: 'sample ' + i,
+    })));
+    const before = library.readIndex();
+    const rename = fs.renameSync;
+    let commits = 0;
+    fs.renameSync = (from, to) => {
+        if (to === library.indexPath && ++commits === 1) throw new Error('index unavailable');
+        return rename(from, to);
+    };
+    try {
+        assert.throws(() => library.clearCandidates(), /index unavailable/);
+        assert.deepEqual(library.readIndex(), before);
+        for (const row of rows) assert.deepEqual(library.getArtifact(row.id), row);
+        let reads = 0;
+        const read = library.readIndex.bind(library);
+        library.readIndex = () => { reads++; return read(); };
+        assert.equal(library.clearCandidates().count, 20);
+        assert.equal(reads, 1);
+        assert.equal(commits, 2);
+    } finally { fs.renameSync = rename; }
+    assert.equal(library.readIndex().revision, before.revision + 1);
+    assert.equal(library.getArtifact(saved.id).status, 'saved');
+});
+
+test('captured JSX is literal before and after promotion while authored templates still render', async t => {
+    const library = makeLibrary(t);
+    const scripts = [];
+    const tools = buildTools({ getToolLibrary: () => library, executeJsx: async input => {
+        scripts.push(input.code);
+        return { payload: { ok: true, resultType: 'string', result: '{"ok":true}' } };
+    } });
+    const call = async (name, args) => (await tools.call({ name, arguments: args }, toolContext())).result.structuredContent;
+    const code = 'var label = "${price}"; JSON.stringify(label);';
+    const { artifactId: name } = await call('ae_exec', { code });
+    assert.equal((await call('ae_toolUse', { name })).ok, true);
+    assert.equal((await call('ae_toolSave', { name })).ok, true);
+    assert.equal((await call('ae_toolUse', { name })).ok, true);
+    const template = library.saveArtifact(artifact());
+    assert.equal((await call('ae_toolUse', { name: template.id, args: { text: 'hello' } })).ok, true);
+    assert.deepEqual(scripts, [code, code, code, 'app.project.activeItem.layers.addText("hello");']);
+});
+
+test('imported prompt IDs remain render-only, counted and subject to lifecycle checks', async t => {
+    const source = makeLibrary(t), target = makeLibrary(t);
+    const prompt = source.saveArtifact(promptSkillArtifact({ status: 'pinned' }));
+    const { artifact: imported } = target.importArtifact(source.exportArtifact(prompt.id));
+    const call = async (name, execute = false) => (await skillUse.call({ name, args: { topic: 'comp' }, execute },
+        toolContext(), { toolLibrary: target })).result.structuredContent;
+    const byName = await call(imported.name);
+    assert.equal(byName.ok, true);
+    assert.deepEqual(await call(imported.id), byName);
+    assert.equal((await call(imported.id, true)).ok, false);
+    assert.equal(target.getArtifact(imported.id).useCount, 2);
+    target.archiveArtifact(imported.id);
+    assert.equal((await call(imported.id)).ok, false);
+    target.restoreArtifact(imported.id);
+    assert.deepEqual(await call(imported.id), byName);
 });
 
 test('library import verifies content, rejects duplicates, and records imported provenance', (t) => {

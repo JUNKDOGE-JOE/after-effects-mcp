@@ -171,23 +171,41 @@ async function createCheckpoint(options, context, deps) {
     const destination = location ? path.join(location.directory, id + '.aep') : store.aepPath(projectPath, id);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     const code = renderTemplate(CHECKPOINT_TEMPLATE, { dst_path: JSON.stringify(destination), expected_path: JSON.stringify(projectPath) });
-    const execution = await deps.executeJsx({
-        code,
-        undoGroup: options.undoGroup,
-        timeoutMs: 60000,
-        client: context.session.clientName,
-        nativeProjectGraphEffect: 'preserve',
-    });
-    const parsed = parseJsxResult(requireSuccessfulExecution(execution));
-    if (!record(parsed) || parsed.ok !== true) {
+    let execution;
+    let parsed;
+    try {
+        execution = await deps.executeJsx({
+            code,
+            undoGroup: options.undoGroup,
+            timeoutMs: 60000,
+            client: context.session.clientName,
+            nativeProjectGraphEffect: 'preserve',
+        });
+        // The checkpoint template always returns a JSON envelope. Invalid output
+        // cannot tell us whether AE saved the project before the reply was lost.
+        parsed = JSON.parse(requireSuccessfulExecution(execution));
+        if (!record(parsed) || typeof parsed.ok !== 'boolean') throw new Error('invalid checkpoint reply');
+    } catch (error) {
+        // executeJsx can reject the call locally before reaching the bridge.
+        const refused = execution?.payload?.ok === false && [400, 403, 503].includes(execution.status);
+        const disposition = error.disposition || (refused ? 'not_dispatched' : 'uncertain');
+        return {
+            ok: false, projectPath, error: 'checkpoint-failed: ' + error.message,
+            code: error.code || 'CHECKPOINT_FAILED', stage: error.stage || 'save-copy',
+            status: error.status ?? execution?.status ?? null, disposition,
+            ...(disposition === 'uncertain' ? { reconciliationRequired: true } : {}),
+        };
+    }
+    if (!parsed.ok) {
         return {
             ok: false,
             error: 'checkpoint-failed: bad-result',
-            code: parsed && parsed.code || 'CHECKPOINT_FAILED',
-            disposition: parsed && parsed.disposition || 'not_dispatched',
-            stage: parsed && parsed.stage || 'save-copy',
-            status: execution && execution.status !== undefined ? execution.status : null,
-            saveCompleted: !!(parsed && parsed.saveCompleted),
+            code: parsed.code || 'CHECKPOINT_FAILED',
+            disposition: parsed.disposition || 'not_dispatched',
+            ...(parsed.disposition === 'uncertain' ? { reconciliationRequired: true } : {}),
+            stage: parsed.stage || 'save-copy',
+            status: execution.status ?? null,
+            ...(typeof parsed.saveCompleted === 'boolean' ? { saveCompleted: parsed.saveCompleted } : {}),
             projectPath,
             backendResult: parsed,
         };
@@ -200,10 +218,21 @@ async function createCheckpoint(options, context, deps) {
             backendResult: parsed,
         };
     }
-    if (workspaceMode && (!parsed.sourceProjectPath
+    if (workspaceMode && (typeof parsed.sourceProjectPath !== 'string' || !parsed.sourceProjectPath
         || resolveForKey(parsed.sourceProjectPath) !== resolveForKey(projectPath))) {
-        return { ok: false, error: 'source-project-changed', stage: 'save', projectPath };
+        return { ok: false, error: 'source-project-changed', stage: 'save', projectPath,
+            disposition: 'uncertain', reconciliationRequired: true };
     }
+    try {
+        return registerCheckpoint({ workspaceMode, destination, projectPath, parsed, store, id, location, options });
+    } catch (error) {
+        return { ok: false, projectPath, error: 'checkpoint-failed: ' + error.message,
+            code: error.code || 'CHECKPOINT_REGISTRATION_FAILED', stage: 'register',
+            disposition: 'not_dispatched', saveCompleted: true };
+    }
+}
+
+function registerCheckpoint({ workspaceMode, destination, projectPath, parsed, store, id, location, options }) {
     const sizeBytes = workspaceMode
         ? (fs.existsSync(destination) && fs.statSync(destination).isFile() ? fs.statSync(destination).size : null)
         : ensureCheckpointFile(projectPath, destination, parsed);

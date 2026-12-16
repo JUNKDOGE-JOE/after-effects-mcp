@@ -1076,7 +1076,7 @@ function createNativeAegpClient(options) {
             supportedWireVersions: { minimum: 1, maximum: 1 },
             client: {
                 component: input.component || 'core-broker',
-                version: input.version || '0.11.2',
+                version: input.version || '0.11.3',
                 instanceId: clientInstanceId,
             },
             nonce,

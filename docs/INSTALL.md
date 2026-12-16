@@ -1,26 +1,26 @@
 # Install ae-mcp
 
-This release uses the installed CEP panel as the MCP service. Install the ZXP
-and matching AEX, open the panel in After Effects, then choose one of the two
+This release uses the installed CEP panel as the MCP service. Install the ZXP,
+open the panel in After Effects, then choose one of the two
 supported client connections.
 
-The development manifest targets After Effects 2023 through 2027 (23.0–27.9).
-The published 0.11.1 ZXP stops at 26.9. Loading the panel on 27.x requires a
-build with the updated manifest. Native plug-in compatibility on 27.x still
-requires a real-host check.
+The CEP manifest targets After Effects 2023 through 2027 (23.0–27.9).
+See the [release notes](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.3)
+for the combinations tested on real hardware. Before upgrading, close AE
+and back up any manually deployed copy of the panel outside CEP scan paths.
+Keep just one active copy and check any absolute stdio shim paths.
 
 ## 1. Install the After Effects assets
 
-1. Download the ZXP and the native plug-in for your platform from the same
-   release — `AeMcpNative-<version>-windows-x64.aex` on Windows,
-   `AeMcpNative-<version>-macos-arm64.plugin.zip` on macOS.
+1. Follow the download links on the release page for the ZXP and the optional
+   native plug-in — `AeMcpNative-v<version>-windows-x64.aex` on Windows,
+   `AeMcpNative-v<version>-macos-arm64.plugin.zip` on macOS.
 2. Install the ZXP with a supported ZXP installer. One ZXP serves both
    Windows and macOS. It bundles the OpenCode runtime for Windows (about
    60 MB); on macOS the panel uses an `opencode` found on PATH instead.
-3. With After Effects closed, install the native plug-in in the plug-in
-   directory used by the selected After Effects host. `ae_nativeExec` is the
-   only tool that needs it, so a release that has not yet published the
-   native plug-in for your platform is still usable through the other 12.
+3. Only `ae_nativeExec` requires the native plug-in. To use it, close After
+   Effects and install the binary for the selected host. Move any previous
+   copy to a backup folder outside Adobe's plug-in scan paths first.
 
    On Windows, copy the file into the selected host with administrator
    rights:
@@ -29,22 +29,16 @@ requires a real-host check.
    <After Effects>\Support Files\Plug-ins\Extensions\AeMcpNative.aex
    ```
 
-   On macOS, unzip the download and place the whole `AeMcpNative.plugin`
-   bundle in the per-user MediaCore directory, then clear the download
-   quarantine so After Effects can load it:
+   On macOS, verify the ZIP's SHA-256 against its release checksum file.
+   Extract it and place the entire `AeMcpNative.plugin` bundle in the
+   per-user MediaCore directory below.
 
-   ```bash
-   mkdir -p ~/Library/Application\ Support/Adobe/Common/Plug-ins/7.0/MediaCore/ae-mcp
-   ditto -x -k AeMcpNative-<version>-macos-arm64.plugin.zip /tmp/ae-mcp-plugin
-   mv /tmp/ae-mcp-plugin/AeMcpNative.plugin \
-     ~/Library/Application\ Support/Adobe/Common/Plug-ins/7.0/MediaCore/ae-mcp/
-   xattr -dr com.apple.quarantine \
-     ~/Library/Application\ Support/Adobe/Common/Plug-ins/7.0/MediaCore/ae-mcp/AeMcpNative.plugin
+   ```text
+   ~/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/ae-mcp/
    ```
 
-   The macOS bundle is ad-hoc signed and not notarized, so verify its
-   SHA-256 against the release checksum file before installing it. Keep the
-   bundle intact — copying only the executable out of it does not work.
+   The macOS plug-in uses an ad-hoc signature and has no notarization.
+   If macOS prevents loading it, the other 15 tools remain available.
 4. Start After Effects and open **Window > Extensions > ae-mcp**.
 
 The panel must remain open because it owns the local service at
@@ -100,10 +94,10 @@ Do not point a client at source files from an unrelated checkout. Both stdio
 forms reach `http://127.0.0.1:11488/mcp`; the connector does not install the
 After Effects extension itself.
 
-## 4. Verify the 13-tool surface
+## 4. Verify the 16-tool surface
 
 Keep the panel open and call `ae_status` from a fresh client session. The host
-must advertise exactly these 13 tools:
+must advertise all 16 tools.
 
 | Area | Tools |
 | --- | --- |
@@ -113,6 +107,7 @@ must advertise exactly these 13 tools:
 | Project checkpoints | `ae_checkpoint`, `ae_revert` |
 | Frozen native AEGP | `ae_nativeExec` |
 | Tool Library and skills | `ae_toolSearch`, `ae_toolUse`, `ae_toolSave`, `ae_skillUse` |
+| Instances and workspaces | `ae_instances`, `ae_workspace`, `ae_readJob` |
 
 If the tool is unavailable, restart the client session after confirming that
 the panel is visible. A closed panel, a different After Effects host, or a
