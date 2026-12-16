@@ -97,6 +97,7 @@ function jsxFixture(t, options = {}) {
     const closeOwner = () => fs.writeFileSync(ownerClosedPath, 'closed');
     if (options.ownerClosed) closeOwner();
     const app = {
+        version: options.version || '26.5',
         project: { file: options.foreign ? new File(path.join(root, 'user.aep')) : null, numItems: 0,
             close(option) { assert.equal(option, 'discard'); if (options.closeRefused) return false; this.file = null; state.closed = true; events.push('close'); } },
         open(file) { this.project.file = file; state.opened += 1; },
@@ -108,7 +109,9 @@ function jsxFixture(t, options = {}) {
         Date: function () { this.getTime = () => clock; }, advance: (ms) => { clock += ms; }, closeOwner,
         system: { callSystem(command) { ownerProbes.push(command); return options.ownerProbe?.(command) || 'UNKNOWN'; } },
         $: { global: { __aemcpWorkerConfig: { root, snapshotPath, runtimePath: 'runtime.jsx', ownerClosedPath,
-            ownerProcessId: options.ownerProcessId } }, evalFile() {}, getenv: () => 'C:\\Windows' },
+            ownerProcessId: options.ownerProcessId } }, evalFile() {},
+            getenv: name => name === 'AE_MCP_INSTANCE_ROLE' ? 'worker' : 'C:\\Windows',
+            sleep(ms) { clock += ms; options.onSleep?.(root, clock); } },
     };
     vm.createContext(context);
     vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../jsx/readonly-worker.jsx'), 'utf8'), context);
@@ -122,6 +125,20 @@ function jsxFixture(t, options = {}) {
             return read(id + '.json');
         } };
 }
+
+test('Windows AE 27 headless worker handles requests and stop even when scheduled callbacks never run', t => {
+    const id = '1234567890abcdef12345678';
+    const worker = jsxFixture(t, { version: '27.0x78', ownerProcessId: 123, onSleep(root, clock) {
+        assert.ok(clock <= 200);
+        if (clock === 100) fs.writeFileSync(path.join(root, 'request.json'),
+            JSON.stringify({ id, code: 'JSON.stringify({ok:true,value:7})' }));
+        else fs.writeFileSync(path.join(root, 'stop.json'), '{}');
+    } });
+    assert.equal(worker.state.quit, true);
+    assert.equal(JSON.parse(worker.read(id + '.json').result).value, 7);
+    assert.equal(worker.read('closed.json').snapshotRemoved, true);
+    assert.equal(fs.readFileSync(worker.checkpointPath, 'utf8'), 'immutable source');
+});
 
 test('maintained JSX entry opens its snapshot, serves a request, and closes without saving', (t) => {
     const worker = jsxFixture(t);
