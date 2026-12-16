@@ -964,6 +964,88 @@ test('library export only permits saved and pinned user artifacts', (t) => {
     }, /product-provided artifacts/i);
 });
 
+test('skill lists and named lookup share the index and avoid unrelated artifact reads', async t => {
+    const library = makeLibrary(t);
+    for (let i = 0; i < 50; i++) library.saveArtifact(promptSkillArtifact({
+        id: 'user:' + crypto.randomUUID(), name: 'review-' + i, content: 'prompt ' + i, argsSchema: {},
+    }));
+    let indexes = 0, artifacts = 0, usage = 0;
+    const readIndex = library.readIndex.bind(library), readArtifact = library.readIndexedArtifact.bind(library);
+    library.readIndex = () => { indexes++; return readIndex(); };
+    library.readIndexedArtifact = entry => { artifacts++; return readArtifact(entry); };
+    library.readSkillUsage = () => { usage++; return {}; };
+    const listed = await skillUse.call({}, toolContext(), { toolLibrary: library });
+    assert.equal(listed.result.structuredContent.skills.length, 58);
+    assert.deepEqual([indexes, artifacts, usage], [1, 50, 1]);
+    assert.equal(library.resolveSkill('ae-execution-guide').source, 'bundled');
+    assert.deepEqual([indexes, artifacts], [2, 50]);
+    assert.equal(library.resolveSkill('review-12').skill.template, 'prompt 12');
+    assert.deepEqual([indexes, artifacts], [3, 51]);
+});
+
+test('batch candidate clear validates every entry, updates once and restores files on index failure', t => {
+    const library = makeLibrary(t);
+    const saved = library.saveArtifact(artifact());
+    const rows = Array.from({ length: 20 }, (_, i) => library.saveArtifact(artifact({
+        id: 'user:' + crypto.randomUUID(), status: 'candidate', content: 'sample ' + i,
+    })));
+    const before = library.readIndex();
+    const rename = fs.renameSync;
+    let commits = 0;
+    fs.renameSync = (from, to) => {
+        if (to === library.indexPath && ++commits === 1) throw new Error('index unavailable');
+        return rename(from, to);
+    };
+    try {
+        assert.throws(() => library.clearCandidates(), /index unavailable/);
+        assert.deepEqual(library.readIndex(), before);
+        for (const row of rows) assert.deepEqual(library.getArtifact(row.id), row);
+        let reads = 0;
+        const read = library.readIndex.bind(library);
+        library.readIndex = () => { reads++; return read(); };
+        assert.equal(library.clearCandidates().count, 20);
+        assert.equal(reads, 1);
+        assert.equal(commits, 2);
+    } finally { fs.renameSync = rename; }
+    assert.equal(library.readIndex().revision, before.revision + 1);
+    assert.equal(library.getArtifact(saved.id).status, 'saved');
+});
+
+test('captured JSX is literal before and after promotion while authored templates still render', async t => {
+    const library = makeLibrary(t);
+    const scripts = [];
+    const tools = buildTools({ getToolLibrary: () => library, executeJsx: async input => {
+        scripts.push(input.code);
+        return { payload: { ok: true, resultType: 'string', result: '{"ok":true}' } };
+    } });
+    const call = async (name, args) => (await tools.call({ name, arguments: args }, toolContext())).result.structuredContent;
+    const code = 'var label = "${price}"; JSON.stringify(label);';
+    const { artifactId: name } = await call('ae_exec', { code });
+    assert.equal((await call('ae_toolUse', { name })).ok, true);
+    assert.equal((await call('ae_toolSave', { name })).ok, true);
+    assert.equal((await call('ae_toolUse', { name })).ok, true);
+    const template = library.saveArtifact(artifact());
+    assert.equal((await call('ae_toolUse', { name: template.id, args: { text: 'hello' } })).ok, true);
+    assert.deepEqual(scripts, [code, code, code, 'app.project.activeItem.layers.addText("hello");']);
+});
+
+test('imported prompt IDs remain render-only, counted and subject to lifecycle checks', async t => {
+    const source = makeLibrary(t), target = makeLibrary(t);
+    const prompt = source.saveArtifact(promptSkillArtifact({ status: 'pinned' }));
+    const { artifact: imported } = target.importArtifact(source.exportArtifact(prompt.id));
+    const call = async (name, execute = false) => (await skillUse.call({ name, args: { topic: 'comp' }, execute },
+        toolContext(), { toolLibrary: target })).result.structuredContent;
+    const byName = await call(imported.name);
+    assert.equal(byName.ok, true);
+    assert.deepEqual(await call(imported.id), byName);
+    assert.equal((await call(imported.id, true)).ok, false);
+    assert.equal(target.getArtifact(imported.id).useCount, 2);
+    target.archiveArtifact(imported.id);
+    assert.equal((await call(imported.id)).ok, false);
+    target.restoreArtifact(imported.id);
+    assert.deepEqual(await call(imported.id), byName);
+});
+
 test('library import verifies content, rejects duplicates, and records imported provenance', (t) => {
     const source = makeLibrary(t);
     const original = source.saveArtifact(artifact());

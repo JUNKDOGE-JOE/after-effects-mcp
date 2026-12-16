@@ -111,11 +111,13 @@ async function call(args, context, deps) {
         if (args.execute === true) return invalid('`name` is required when `execute` is true');
         try {
             const includeTemplates = args.include_templates === true;
+            const store = library(deps);
+            const usage = store.readSkillUsage?.();
             return {
                 result: textResult({
                     ok: true,
-                    skills: library(deps).listSkills().map(function (record) {
-                        return library(deps).skillMeta(record, includeTemplates);
+                    skills: store.listSkills().map(function (record) {
+                        return store.skillMeta(record, includeTemplates, usage);
                     }),
                 }),
             };

@@ -10,6 +10,8 @@ const { InstanceRegistry } = require('./instance-registry');
 const { createInstanceService, PROJECT_READ, changesProject } = require('./instance-service');
 const { ConversationStore } = require('./mcp/conversations');
 const mountMcp = require('./mcp');
+const { buildTools } = require('./mcp/tools');
+const { createReadJobs } = require('./mcp/read-jobs');
 
 function reply(value) { return { payload: { ok: true, result: JSON.stringify(value) } }; }
 function context() { return { session: { id: 'shared-connection', clientName: 'test' }, conversation: null, policy: { approvalTier: null } }; }
@@ -63,6 +65,108 @@ function bind(service, access) {
 function route(service, binding, name, args, invoke) {
     return service.routeTool({ name, arguments: Object.assign({}, args, { context_id: binding.context_id }) }, context(), invoke || (async (value) => value));
 }
+
+test('host status stays passive and diagnosis survives unavailable project reads', async t => {
+    const { service, requests } = await fixture(t);
+    const tools = buildTools({ routeTool: service.routeTool, getStatus: () => ({ pluginVersion: 'test' }),
+        sessionCount: () => 1, executeJsx: async () => { throw new Error('AE timeout'); },
+        nativeNegotiate: async () => { throw new Error('native offline'); } });
+    const status = async args => (await tools.call({ name: 'ae_status', arguments: args }, context())).result.structuredContent;
+    const reader = await bind(service, 'read');
+    requests.length = 0;
+    service.workspaces.readProject = async () => { throw new Error('no project response'); };
+    assert.equal((await status({ depth: 'ping' })).pong, 'pong');
+    assert.equal((await status({ context_id: reader.context_id })).pluginVersion, 'test');
+    const diag = await status({ depth: 'diagnose' });
+    assert.equal(diag.host.reachable, true);
+    assert.equal(diag.ae.responsive, false);
+    assert.equal(diag.nativeExecutionPlane.probeAttempted, true);
+    assert.equal((await status({ context_id: 'invalid' })).code, 'CONTEXT_NOT_FOUND');
+    assert.equal(requests.length, 0);
+});
+
+test('the original panel may observe and reconcile on the next turn without taking write ownership', async t => {
+    const { service, root, state } = await fixture(t);
+    const chats = new ConversationStore(null, service.conversationTurns);
+    const owner = chats.create({ label: 'a', workDir: root });
+    const other = chats.create({ label: 'b', workDir: root });
+    let writes = 0;
+    const tools = buildTools({ routeTool: service.routeTool, workspace: service.workspace,
+        getRecoveryStore: () => ({ create: () => ({ recoveryId: 'abc123', scriptPath: 'test.jsx' }) }),
+        executeJsx: async req => {
+        if (req.tool === 'ae_read') return reply({ ok: true, projectLocator: { locatorKind: 'jsx', projectId: null },
+            total: 0, offset: 0, limit: 50, returned: 0, hasMore: false, nextOffset: null, items: [] });
+        writes++;
+        return writes === 1 ? { payload: { ok: false, error: 'timeout' }, disposition: 'uncertain' }
+            : { payload: { ok: true, resultType: 'string', result: '4' } };
+    } });
+    const call = async (name, args) => (await tools.call({ name, arguments: args },
+        { ...context(), conversation: chats.getById(owner.id) })).result.structuredContent;
+    await chats.startTurn(owner.id, 'edit');
+    const failed = await call('ae_exec', { code: '1' });
+    assert.equal(failed.disposition, 'uncertain');
+    const context_id = failed.execution_source.context_id;
+    await chats.endTurn(owner.id, 'edit');
+    await assert.rejects(chats.startTurn(other.id, 'wrong'), { code: 'RESULT_UNKNOWN' });
+    service.workspaces.isDraining = () => true;
+    await assert.rejects(chats.startTurn(owner.id, 'early'), { code: 'WORKSPACE_BUSY' });
+    service.workspaces.isDraining = () => false;
+    await chats.startTurn(owner.id, 'check');
+    const read = () => call('ae_read', { target: 'project' });
+    const reconcile = observation_id => call('ae_workspace', { action: 'reconcile', context_id, observation_id, confirm: true });
+    assert.equal((await call('ae_exec', { code: '2' })).code, 'RESULT_UNKNOWN');
+    const first = await read();
+    state.revision++;
+    assert.equal((await reconcile(first.observation_id)).code, 'OBSERVATION_STALE');
+    assert.equal((await reconcile((await read()).observation_id)).resolved, true);
+    assert.equal((await call('ae_exec', { code: '3' })).code, 'RESULT_UNKNOWN');
+    assert.equal(writes, 1);
+    await chats.endTurn(owner.id, 'check');
+    await chats.startTurn(owner.id, 'resume');
+    assert.equal((await call('ae_exec', { code: '4' })).ok, true);
+    await chats.endTurn(owner.id, 'resume');
+    assert.equal(writes, 2);
+});
+
+test('release cancels queued snapshot work only for its owner and rejects invalid previews before startup', async t => {
+    const { service } = await fixture(t);
+    const a = await bind(service, 'read'), b = await bind(service, 'read');
+    const gate = deferred(), started = deferred();
+    let stops = 0, workers = 0, calls = 0;
+    const jobs = createReadJobs({ maxWorkers: 1, getCheckpointStore: () => ({
+        retain: () => () => {}, lookupAep: () => 'test', readMeta: () => ({ ts: 0 }),
+    }), createWorker: async () => {
+        workers++;
+        return { async executeJsx() {
+            calls++;
+            started.resolve();
+            await gate.promise;
+            return reply({ ok: true, projectLocator: { locatorKind: 'jsx', projectId: null },
+                total: 0, offset: 0, limit: 50, returned: 0, hasMore: false, nextOffset: null, items: [] });
+        }, requestStop() { stops++; }, async close() {} };
+    } });
+    service.setJobs(jobs);
+    const tools = buildTools({ routeTool: service.routeTool, workspace: service.workspace, getReadJobs: () => jobs });
+    const submit = async (ctx, requests) => (await tools.call({ name: 'ae_readJob', arguments: {
+        action: 'submit', context_id: ctx.context_id, checkpoint_id: 'saved', requests,
+    } }, context())).result;
+    for (const args of [{ time: -1 }, { time: 1, scale: 9 }, { times: [], time: 1 }, { range: { start: 0 } }]) {
+        assert.equal((await submit(a, [{ id: 'bad', tool: 'ae_previewFrame', arguments: { comp_id: '1', ...args } }])).isError, true);
+    }
+    assert.equal(workers, 0);
+    const reads = ['one', 'two'].map(id => ({ id, tool: 'ae_read', arguments: { target: 'project' } }));
+    const first = await submit(a, reads);
+    await started.promise;
+    const second = await submit(b, reads);
+    const release = await tools.call({ name: 'ae_workspace', arguments: { action: 'release', context_id: a.context_id } }, context());
+    gate.resolve();
+    assert.equal(release.result.structuredContent.released, true);
+    assert.equal(stops, 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 3);
+    assert.equal(jobs.status(first.structuredContent.job_id, { contextId: a.context_id }).state, 'owner_closed');
+    assert.equal(jobs.status(second.structuredContent.job_id, { contextId: b.context_id }).state, 'completed');
+});
 
 test('checkpoint restore adopts its generation inside the active turn and reports the new workspace', async t => {
     const { service, root, state, registry } = await fixture(t);
