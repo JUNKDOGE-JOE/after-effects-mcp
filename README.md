@@ -39,7 +39,7 @@ project to the Model Context Protocol (MCP). Chat with Claude, Codex, or OpenCod
 inside the panel, or connect an external MCP client to work with compositions,
 layers, keyframes, and expressions.
 
-[Download v0.11.1](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.1)
+[Download v0.11.3](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.3)
 · [Install](docs/INSTALL.md) · [Tool reference](docs/REFERENCE.md) · [Changelog](CHANGELOG.md)
 
 ## What it does
@@ -78,6 +78,13 @@ the workflow; v0.11.0 additions are described below.
   </tr>
 </table>
 
+## What's new in v0.11.3
+
+- A failed backup now stops the revert before the project closes. The Activity panel can restore a checkpoint even when retention is set to one.
+- Concurrent edits to a chat are kept in separate local copies. After a write timeout, the original conversation can inspect the project and reconcile the result in a read-only turn.
+- Approved skills keep their identity when names collide. Captured scripts replay literally, imported prompts work by ID, and all eight bundled guides have been updated.
+- Windows AE 2027 headless workers now process snapshot jobs and stop on release. Mac worker execution remains unverified because memory pressure prevented startup.
+
 ## What's new in v0.11.1
 
 - Fix native Codex image preview, zoom and conversation history.
@@ -107,11 +114,10 @@ for verification scope and known limitations.
 
 ## Install and first run
 
-1. Download and install `ae-mcp-panel-v0.11.1.zxp` from the
-   [v0.11.1 release](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.1).
-2. For `ae_nativeExec`, download the native plug-in from the same release:
-   `AeMcpNative-v0.11.0-windows-x64.aex` for Windows x64, or
-   `AeMcpNative-v0.11.0-macos-arm64.plugin.zip` for macOS arm64. Extract the Mac
+1. Download and install `ae-mcp-panel-v0.11.3.zxp` from the
+   [v0.11.3 release](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.3).
+2. For `ae_nativeExec`, follow the release links for the Windows x64
+   `.aex` or macOS arm64 `.plugin.zip` native plug-in. Extract the Mac
    ZIP and install `AeMcpNative.plugin`. Native plug-ins ship separately from
    the ZXP; see [Install](docs/INSTALL.md) for destinations and macOS download
    quarantine handling. The Mac package requires macOS 14.0 or later.

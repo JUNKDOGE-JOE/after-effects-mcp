@@ -12,10 +12,18 @@ Format based on Keep a Changelog; versioning follows SemVer.
 
 ### [未发布]
 
-#### 0.11.2 候选版本
+### [0.11.3] — 2026-12-16 (UTC+8)
+
+- 修复活动页回退，保护回退前备份和即将恢复的检查点，保存超时后阻止未核实的写入交接（#415–#417）。
+- 保留同时编辑的会话副本，避免切换失败后写错会话。技能执行、计数和审计使用审批过的同一工件（#418、#419）。
+- 允许原会话跨回合核实结果，减少宿主状态查询和技能索引读取开销（#420–#422）。
+- 快照任务提前检查参数，释放上下文时停止对应任务。修复 Windows AE 2027 无界面 Worker 不处理请求的问题（#423）。
+- 修复 JSX 字面量重放、按 ID 使用导入提示，更新 8 份内置技能（#424–#426）。
+
+### [0.11.2] — 2026-12-04 (UTC+8)
 
 - 修复 Codex 子线程结束或服务端重试时主回合提前结束，导致后续 AE 工具调用报 `TURN_INACTIVE` 的问题。
-- CEP 面板声明支持的宿主范围扩展至 AE 27.x。AE 2027 安装与工程操作仍待实机验收。
+- CEP 面板声明支持的宿主范围扩展至 AE 27.x。Windows AE 2027 已验证安装、写入、读回和真实撤销。
 
 ### [0.11.1] — 2026-10-22 (UTC+8)
 
@@ -433,10 +441,18 @@ Atom 级 After Effects 插件 MVP：30 个 `ae.*` 工具，覆盖 MCP → Python
 
 ### [Unreleased]
 
-#### 0.11.2 candidate
+### [0.11.3] — 2026-12-16 (UTC+8)
+
+- Fix Activity reverts, protect both the backup and restore target, and block writer handoff after an uncertain save (#415–#417).
+- Preserve concurrent chat edits, keep failed switches from mixing conversations and execute the exact approved skill (#418, #419).
+- Allow a follow-up reconciliation turn, reduce skill index reads and keep host status checks passive (#420–#422).
+- Validate snapshot requests before launch, stop jobs on release and fix Windows AE 2027 headless worker dispatch (#423).
+- Preserve JSX literals on replay, render imported prompts by ID and update all eight bundled skills (#424–#426).
+
+### [0.11.2] — 2026-12-04 (UTC+8)
 
 - Keep the Codex panel turn open when a child thread completes or the server retries, so later AE tools can run in the same turn.
-- Extend the CEP manifest to AE 27.x. Installation and project operations on AE 2027 still require hardware validation.
+- Extend the CEP manifest to AE 27.x. Installation, write, readback and Undo were verified on Windows AE 2027.
 
 ### [0.11.1] — 2026-10-22 (UTC+8)
 

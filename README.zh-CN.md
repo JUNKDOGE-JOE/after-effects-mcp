@@ -35,7 +35,7 @@ ae-mcp 是安装在 After Effects 内的开源 CEP 扩展，将正在打开的�
 Model Context Protocol（MCP）。你可以在面板里与 Claude、Codex、OpenCode
 对话，也可以连接外部 MCP 客户端，让 AI 操作合成、图层、关键帧与表达式。
 
-[下载 v0.11.1](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.1)
+[下载 v0.11.3](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.3)
 · [安装指南](docs/INSTALL.md) · [工具参考](docs/REFERENCE.md) · [更新日志](CHANGELOG.md)
 
 ## 能做什么
@@ -71,6 +71,13 @@ AI 通过 AE 宿主获取当前状态，包括尚未保存的修改；工程结�
   </tr>
 </table>
 
+## v0.11.3 更新
+
+- 回退前备份失败时，工程保持打开。活动页可恢复检查点，保留上限为 1 时也会保护恢复目标。
+- 多面板同时编辑同一聊天时保留冲突副本。写入超时后，原会话可在只读回合中核实结果。
+- 同名技能按审批时的工件执行。捕获脚本支持原文重放，导入的提示可按 ID 使用，8 份内置技能均已更新。
+- 修复 Windows AE 2027 无界面 Worker 无法处理快照任务及停止请求的问题。Mac 测试因内存压力未能启动 Worker，实际执行仍待验证。
+
 ## v0.11.1 更新
 
 - 修复 Codex 生图在聊天面板中的预览、放大与历史显示。
@@ -98,11 +105,10 @@ Mac worker 场景仍待验证。完整验证范围与已知限制见
 
 ## 安装和首次启动
 
-1. 从 [v0.11.1 发布页](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.1)
-   下载并安装 `ae-mcp-panel-v0.11.1.zxp`。
-2. 如需 `ae_nativeExec`，按平台下载同一发布中的原生插件：Windows x64 使用
-   `AeMcpNative-v0.11.0-windows-x64.aex`；macOS arm64 使用
-   `AeMcpNative-v0.11.0-macos-arm64.plugin.zip`，解压后安装 `AeMcpNative.plugin`。
+1. 从 [v0.11.3 发布页](https://github.com/JUNKDOGE-JOE/after-effects-mcp/releases/tag/v0.11.3)
+   下载并安装 `ae-mcp-panel-v0.11.3.zxp`。
+2. 如需 `ae_nativeExec`，按发布页链接下载 Windows x64 的 `.aex` 或 macOS arm64 的
+   `.plugin.zip`，Mac 用户解压后安装完整的 `AeMcpNative.plugin`。
    原生插件不包含在 ZXP 内；具体路径与 macOS 下载隔离处理见[安装文档](docs/INSTALL.md)。
    Mac 包要求 macOS 14.0 或更高版本。约 60 MB 的 ZXP 为两平台共用，随附 Windows
    OpenCode 运行时；macOS 使用 PATH 中的 OpenCode。

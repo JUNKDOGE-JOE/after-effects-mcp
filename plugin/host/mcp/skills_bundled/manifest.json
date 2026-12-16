@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "productVersion": "0.9.0",
+  "productVersion": "0.11.3",
   "artifacts": [
     {
       "path": "ae-execution-guide.json",
