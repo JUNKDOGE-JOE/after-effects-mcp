@@ -703,6 +703,48 @@ test('bundled and legacy synthetic artifacts never receive usage touches', async
     assert.deepEqual(touches, []);
 });
 
+test('ae_skillUse dispatches and attributes the approved JSX even when a prompt shadows its name', async t => {
+    for (const scenario of ['exact-id', 'shadow-during-approval', 'edited', 'changed-type']) {
+        const library = makeLibrary(t);
+        const skill = { name: 'approved-runner', template_type: 'jsx', template: 'var n = ${n};',
+            args_schema: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'] } };
+        library.writeSkill(skill);
+        const id = library.allSummaries().find(item => item.name === skill.name).id;
+        const shadow = () => library.saveArtifact(promptSkillArtifact({
+            name: skill.name, content: 'Render this text only', argsSchema: {},
+        }));
+        if (scenario === 'exact-id') shadow();
+        const scripts = [];
+        const usage = [];
+        let approvals = 0;
+        const tools = buildTools({
+            getToolLibrary: () => library,
+            approvals: { async request() {
+                approvals++;
+                if (scenario === 'shadow-during-approval') shadow();
+                if (scenario === 'edited') library.writeSkill({ ...skill, template: 'var n = 42;' });
+                if (scenario === 'changed-type') library.writeSkill({ ...skill, template_type: 'prompt' });
+                return 'accept';
+            } },
+            executeJsx: async input => {
+                scripts.push(input.code);
+                return { payload: { ok: true, result: '{"ok":true}' } };
+            },
+            recordMcpActivity(event) { if (event.operation === 'use') usage.push(event.artifactId); },
+        });
+        const { result } = await tools.call({ name: 'ae_skillUse', arguments: {
+            name: scenario === 'exact-id' ? id : skill.name, execute: true, args: { n: 7 },
+        } }, { ...toolContext(), policy: { approvalTier: 'manual' } });
+        assert.equal(approvals, 1);
+        const changed = scenario === 'edited' || scenario === 'changed-type';
+        assert.equal(result.structuredContent.ok, !changed, scenario);
+        assert.deepEqual(scripts, changed ? [] : ['var n = 7;'], scenario);
+        assert.deepEqual(usage, changed ? [] : [id]);
+        assert.equal(library.skillUsage(library.resolveSkill(id)).useCount, changed ? 0 : 1);
+        if (!changed) assert.equal(library.resolveSkill(skill.name).artifact.useCount, 0);
+    }
+});
+
 test('skillUse exposes only saved and pinned prompt-skill library artifacts', async (t) => {
     const library = makeLibrary(t);
     ['saved', 'pinned', 'candidate', 'archived', 'deprecated'].forEach(function (status, index) {
@@ -784,6 +826,52 @@ test('bundled execution guide advertises the Tool Library workflow and matches i
     assert.match(guide.template, /ae_toolSave/);
     assert.equal(entry.sha256, crypto.createHash('sha256').update(guideBytes).digest('hex'));
     assert.equal(makeLibrary(t).getArtifact('builtin:skill:ae-execution-guide').verified, true);
+});
+
+test('bundled prompts render through ae_skillUse and refer only to registered MCP tools', async t => {
+    const library = makeLibrary(t);
+    const tools = buildTools({ getToolLibrary: () => library });
+    const names = new Set(tools.list().map(tool => tool.name));
+    const prompts = new Map();
+    const unknown = new Set();
+    for (const entry of library.bundledManifest().artifacts) {
+        const name = path.basename(entry.path, '.json');
+        const id = 'builtin:skill:' + name;
+        const { result } = await tools.call({ name: 'ae_skillUse', arguments: { name: id } }, toolContext());
+        const prompt = result.structuredContent;
+        assert.equal(prompt.ok, true, name + ': ' + prompt.error);
+        assert.equal(prompt.template_type, 'prompt');
+        assert.equal(prompt.rendered, library.getArtifact(id).content);
+        prompts.set(name, prompt.rendered);
+        for (const ref of prompt.rendered.match(/\bae[._][A-Za-z][A-Za-z0-9_]*\b/g) || []) {
+            if (!names.has(ref)) unknown.add(name + ': ' + ref);
+        }
+    }
+    assert.deepEqual([...unknown], []);
+    const guide = prompts.get('ae-execution-guide');
+    for (const term of ['observation_id', 'reconcile', 'checkpoint_failure_id', 'checkpoint_continue',
+        'branch_before_revert', 'recoveryId', 'RECOVERY_RESTORE_UNAVAILABLE']) {
+        assert.ok(guide.includes(term), term);
+    }
+    assert.match(prompts.get('project-organization'), /include disabled, shy/i);
+    assert.doesNotMatch([...prompts.values()].join('\n'), /ae_validateExpressions\(\[/);
+});
+
+test('the execution guide example checks layer identity before writing through the JSX runtime', () => {
+    const vm = require('node:vm');
+    const guide = require('./skills_bundled/ae-execution-guide.json').template;
+    const sample = JSON.parse(/<!-- AE_EXEC_EXAMPLE -->\s*```json\s*([\s\S]+?)```/.exec(guide)[1]);
+    class CompItem {}
+    const comp = new CompItem();
+    const layer = { id: 999, enabled: true };
+    comp.layer = index => index === 2 ? layer : null;
+    const scope = vm.createContext({ CompItem, app: { project: { itemByID: id => id === 123 ? comp : null } } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../jsx/runtime.jsx'), 'utf8'), scope);
+    assert.throws(() => vm.runInContext(sample.code, scope), /Re-read/);
+    assert.equal(layer.enabled, true);
+    layer.id = 456;
+    assert.deepEqual(JSON.parse(vm.runInContext(sample.code, scope)), { layerId: 456, enabled: false });
+    assert.equal(layer.enabled, false);
 });
 
 test('all bundled skill descriptions use the three-sentence trigger template', () => {

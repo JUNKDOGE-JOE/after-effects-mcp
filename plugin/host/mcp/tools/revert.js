@@ -33,7 +33,7 @@ const definition = {
             branch_before_revert: {
                 type: 'boolean',
                 default: false,
-                description: 'If true, branch current state before reverting.',
+                description: 'If true, require a backup of the current project before closing it. A failed backup aborts the revert.',
             },
         },
         required: ['checkpoint_id'],
@@ -51,19 +51,6 @@ async function runTemplate(template, variables, context, deps, phase) {
         projectRestorePhase: phase,
     });
     return parseJsxResult(requireSuccessfulExecution(execution));
-}
-
-async function branch(projectPath, checkpointId, context, deps) {
-    try {
-        const result = await createCheckpoint(
-            { label: 'before-revert-' + checkpointId.slice(0, 8), projectPath },
-            context,
-            deps,
-        );
-        return result.ok ? result.id : null;
-    } catch (error) {
-        return null;
-    }
 }
 
 function checkpointMeta(store, projectPath, checkpointId) {
@@ -100,6 +87,8 @@ async function revertToCheckpoint(checkpointId, options, context, deps) {
     let stage = 'resolve';
     let closed = false;
     let replaced = false;
+    let releaseTarget;
+    let branchedFromId = null;
     try {
         const projectPath = input.projectPath === undefined
             ? await resolveProjectPath(context, deps) : input.projectPath;
@@ -124,9 +113,28 @@ async function revertToCheckpoint(checkpointId, options, context, deps) {
                 error: 'checkpoint .aep missing: ' + checkpoint,
             };
         const meta = checkpointMeta(store, projectPath, checkpointId);
-        const branchedFromId = input.branchBeforeRevert
-            ? await branch(projectPath, checkpointId, context, deps)
-            : null;
+        if (input.branchBeforeRevert) {
+            stage = 'branch';
+            // Saving the branch prunes older snapshots, including the target at capacity.
+            releaseTarget = store.retain(projectPath, checkpointId);
+            const backup = await createCheckpoint(
+                { label: 'before-revert-' + checkpointId.slice(0, 8), projectPath }, context, deps,
+            );
+            if (!backup.ok) {
+                return {
+                    ok: false, reverted: false, projectClosed: false, stage,
+                    error: 'revert aborted: backup failed: ' + backup.error,
+                    code: backup.code || 'CHECKPOINT_FAILED', checkpoint: backup,
+                    disposition: backup.disposition || 'not_dispatched',
+                    ...(backup.saveCompleted !== undefined ? { saveCompleted: backup.saveCompleted } : {}),
+                    ...(backup.disposition === 'uncertain' ? { reconciliationRequired: true } : {}),
+                };
+            }
+            branchedFromId = backup.id;
+            if (!fs.existsSync(backup.path) || !fs.existsSync(checkpoint)) {
+                throw new Error('revert aborted: backup or restore target is missing');
+            }
+        }
         stage = 'close';
         const close = await runTemplate(CLOSE_TEMPLATE, {}, context, deps, 'close');
         if (!close || close.ok !== true)
@@ -191,16 +199,22 @@ async function revertToCheckpoint(checkpointId, options, context, deps) {
         if (viewerRestored === false) result.viewerRestored = false;
         return result;
     } catch (error) {
+        const uncertain = closed || (stage === 'close' && error.disposition !== 'not_dispatched')
+            || (stage === 'branch' && error.disposition === 'uncertain');
         return {
             ok: false,
             reverted: replaced,
             stage,
             projectClosed: closed || stage === 'close' ? null : false,
-            ...(closed || error.disposition === 'uncertain' || (stage === 'close' && error.disposition !== 'not_dispatched')
+            ...(branchedFromId ? { branchedFromId } : {}),
+            ...(stage === 'branch' ? { code: error.code || 'CHECKPOINT_FAILED' } : {}),
+            ...(uncertain
                 ? { disposition: 'uncertain', reconciliationRequired: true }
-                : (error.disposition ? { disposition: error.disposition } : {})),
+                : { disposition: 'not_dispatched' }),
             error: error && error.message ? error.message : String(error),
         };
+    } finally {
+        if (releaseTarget) releaseTarget();
     }
 }
 

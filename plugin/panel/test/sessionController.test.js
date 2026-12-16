@@ -30,6 +30,7 @@ function harness({
   backend = 'codex',
   sessionRef = null,
   selectBackendImpl = null,
+  rotate = null,
 } = {}) {
   const calls = [];
   const savedIndexes = [];
@@ -73,7 +74,7 @@ function harness({
       backendRefs = {};
     },
     cancelPendingUi: () => { calls.push('cancel-ui'); },
-    rotateHostConversation: (id) => { calls.push(`rotate:${id}`); },
+    rotateHostConversation: (id) => { calls.push(`rotate:${id}`); return rotate?.(id); },
     adoptBackendRef: (name, ref) => {
       calls.push(`adopt:${name}:${ref?.id || 'null'}`);
       backendRefs[name] = ref;
@@ -188,6 +189,29 @@ test('boot creates an unpersisted draft for missing or backend-mismatched active
   }
 });
 
+test('failed host rotation preserves the original transcript and backend through flush and retry', async () => {
+  const a = meta('chat-a');
+  const b = meta('chat-b', 'subscription', { backendRef: { kind: 'claude-session', id: 'remote-b' } });
+  let fail = true;
+  const h = harness({
+    index: { version: 1, sessions: [a, b], activeId: a.id },
+    transcripts: { [a.id]: { entries: [{ text: 'first' }] }, [b.id]: { entries: [{ text: 'second' }] } },
+    rotate(id) { if (fail && id === b.id) throw new Error('rebind failed'); },
+  });
+  await h.controller.boot();
+  await assert.rejects(h.controller.switchTo(b.id), /rebind failed/);
+  h.controller.flush();
+  assert.equal(h.controller.snapshot().activeId, a.id);
+  assert.equal(h.entries[0].text, 'first');
+  assert.deepEqual(h.backendRefs.codex, a.backendRef);
+  assert.equal(h.savedTranscripts.length, 0);
+  fail = false;
+  await h.controller.switchTo(b.id);
+  assert.equal(h.controller.snapshot().activeId, b.id);
+  assert.equal(h.entries[0].text, 'second');
+  assert.deepEqual(h.backendRefs.subscription, b.backendRef);
+});
+
 test('createSession and switchTo settle the old session before loading and adopting', async () => {
   const first = meta('chat-first');
   const second = meta('chat-second', 'subscription');
@@ -210,21 +234,19 @@ test('createSession and switchTo settle the old session before loading and adopt
     || call.startsWith('rotate:')
   ));
   assert.deepEqual(ordered, [
-    'persist:chat-first',
     'stop',
     'reset',
     'cancel-ui',
-    'persist:chat-first',
     'select:subscription',
     'load:chat-second',
-    'adopt:subscription:remote-1',
     'rotate:chat-second',
+    'adopt:subscription:remote-1',
   ]);
 
   h.calls.length = 0;
   await h.controller.createSession();
   assert.deepEqual(h.calls.filter((call) => ['stop', 'reset', 'cancel-ui'].includes(call) || call.startsWith('persist:')).slice(0, 5), [
-    'persist:chat-second', 'stop', 'reset', 'cancel-ui', 'persist:chat-second',
+    'stop', 'reset', 'cancel-ui',
   ]);
 });
 

@@ -49,20 +49,24 @@ async function call(args, context, deps) {
         return invalid('`limit` must be between 1 and 200');
     const denied = await enforce('ae_checkpoint', Object.assign({}, context, { arguments: args }), deps);
     if (denied) return { result: textResult(denied, true) };
+    let stage = 'resolve';
     try {
+        const projectPath = await resolveProjectPath(context, deps);
         if (action === 'list') {
-            const projectPath = await resolveProjectPath(context, deps);
             const checkpoints = projectPath ? deps.getCheckpointStore().list(projectPath, { limit }) : [];
             return { result: textResult({ ok: true, checkpoints, total: checkpoints.length }) };
         }
+        stage = 'prepare';
         const checkpoint = await createCheckpoint(
-            { label, undoGroup: 'MCP checkpoint: ' + label },
+            { projectPath, label, undoGroup: 'MCP checkpoint: ' + label },
             context,
             deps,
         );
         return { result: textResult(checkpoint, !checkpoint.ok) };
     } catch (error) {
-        return invalid(error && error.message ? error.message : String(error));
+        // The path probe is read-only. Save/copy outcomes are returned by createCheckpoint.
+        return { result: textResult({ ok: false, error: error.message, stage,
+            code: error.code || 'CHECKPOINT_FAILED', disposition: 'not_dispatched' }, true) };
     }
 }
 

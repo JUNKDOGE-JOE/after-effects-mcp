@@ -114,11 +114,11 @@ export function createSessionStore({ platform, log } = {}) {
     }
   }
 
-  function writeAtomic(file, value) {
+  function writeTextAtomic(file, text) {
     const temp = `${file}.${writerId}-${Date.now()}-${nonce += 1}.tmp`;
     try {
       fs.mkdirSync(sessionsRoot, { recursive: true });
-      fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(temp, text, 'utf8');
       try { fs.chmodSync(temp, 0o600); } catch {}
       fs.renameSync(temp, file);
       try { fs.chmodSync(file, 0o600); } catch {}
@@ -126,6 +126,10 @@ export function createSessionStore({ platform, log } = {}) {
       try { fs.unlinkSync(temp); } catch {}
       throw sessionStoreError(error);
     }
+  }
+
+  function writeAtomic(file, value) {
+    writeTextAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
   }
 
   function transcriptFile(id) {
@@ -157,7 +161,7 @@ export function createSessionStore({ platform, log } = {}) {
     return clone(value);
   }
 
-  function mutateIndex(update) {
+  function mutateIndex(update, { entries, deleteId } = {}) {
     fs.mkdirSync(sessionsRoot, { recursive: true });
     try {
       fs.writeFileSync(lockFile, writerId, { flag: 'wx', mode: 0o600 });
@@ -171,7 +175,22 @@ export function createSessionStore({ platform, log } = {}) {
     }
     try {
       const latest = loadIndex();
-      return saveIndex(update(latest) || latest);
+      const next = update(latest) || latest;
+      if (!entries && !deleteId) return saveIndex(next);
+
+      // Keep the revision check, transcript and index under the same panel lock.
+      const id = deleteId || next.activeId;
+      const file = transcriptFile(id);
+      const previous = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      if (deleteId) deleteTranscript(id);
+      else saveTranscript(id, entries);
+      try {
+        return saveIndex(next);
+      } catch (error) {
+        if (previous === null) deleteTranscript(id);
+        else writeTextAtomic(file, previous);
+        throw error;
+      }
     } finally {
       fs.unlinkSync(lockFile);
     }

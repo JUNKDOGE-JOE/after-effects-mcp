@@ -97,11 +97,13 @@ function pathText(filePath) {
 }
 
 function assertSkillPlanCurrent(store, plan) {
-    const current = skillPlan(store.resolveSkill(plan.artifactId), plan.normalizedArgs);
-    if (current.planHash !== plan.planHash || current.contentHash !== plan.contentHash) {
+    const record = store.resolveSkill(plan.artifactId);
+    const current = skillPlan(record, plan.normalizedArgs);
+    if (record.skill.template_type !== 'jsx' || current.name !== plan.name
+        || current.planHash !== plan.planHash || current.contentHash !== plan.contentHash) {
         throw new Error('skill changed after approval');
     }
-    return current;
+    return { ...current, record };
 }
 
 async function call(args, context, deps) {
@@ -160,7 +162,7 @@ async function call(args, context, deps) {
         }), deps);
         if (denied) return { result: textResult(denied, true) };
         const current = assertSkillPlanCurrent(store, plan);
-        const fresh = store.resolveSkill(current.name);
+        const fresh = current.record;
         const execution = await deps.executeJsx({
             code: renderText(fresh.skill.template, current.normalizedArgs, false),
             undoGroup: 'Tool Library: ' + fresh.skill.name,

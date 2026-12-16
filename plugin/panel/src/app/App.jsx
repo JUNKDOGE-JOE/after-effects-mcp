@@ -855,16 +855,23 @@ function Shell({ cs }) {
       stopActiveTurn: stopActiveHostTurn,
       resetActiveBackend: () => activeBackendInstanceRef.current?.reset?.(),
       cancelPendingUi: () => elicitationCoordinator.cancelAll(),
+      get conflictTitle() { return langRef.current === 'zh' ? '会话冲突副本' : 'Conflict copy'; },
+      onConflict: (sessionId) => {
+        chatSessionIdRef.current = sessionId;
+        setChatSessionId(sessionId);
+        runHostConversationSync(() => hostConversation.updatePolicy({ label: sessionId }));
+      },
       rotateHostConversation: (sessionId, context = {}) => {
-        resetAttachmentDraftSession(sessionId);
         hostConversation.closeConversation();
         if (statusRef.current.state === 'ok') {
-          hostConversation.ensureConversation({
+          const bound = hostConversation.ensureConversation({
             label: sessionId,
             approvalTier: permissionModeRef.current,
             workDir: context.workDir || undefined,
           });
+          if (!bound) throw new Error('Host conversation unavailable');
         }
+        resetAttachmentDraftSession(sessionId);
       },
       adoptBackendRef: (backend, ref) => {
         backendInstancesRef.current[backend]?.adoptSessionRef?.(ref);
@@ -905,6 +912,7 @@ function Shell({ cs }) {
     hostConversation,
     stopActiveHostTurn,
     resetAttachmentDraftSession,
+    runHostConversationSync,
     sessionStore,
   ]);
   sessionControllerRef.current = sessionController;
@@ -1361,18 +1369,17 @@ function Shell({ cs }) {
   const switchChatSessionNow = React.useCallback(async (id) => {
     const target = sessionController.snapshot().sessions.find((meta) => meta.id === id);
     pendingSessionLoadRef.current = target ? { id, backend: target.backend } : { id, backend: null };
-    if (target) {
-      setSessionModel(target.model || null);
+    try {
+      const switched = await sessionController.switchTo(id);
+      setSessionModel(switched.sessions.find(meta => meta.id === id)?.model || null);
       setSessionEffort(null);
       setSessionFast(null);
-    }
-    try {
-      await sessionController.switchTo(id);
       setChatStreaming(false);
       setThinkingActive(false);
       setTurnStage(null);
       setTurnProgress(null);
     } catch (error) {
+      pendingSessionLoadRef.current = null;
       pushLog('Session switch failed: ' + (error?.message || String(error)));
     } finally {
       if (!target || effectiveBackendRef.current === target?.backend) {

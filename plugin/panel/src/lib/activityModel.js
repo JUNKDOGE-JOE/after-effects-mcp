@@ -29,7 +29,7 @@ export async function revertToPreviousCheckpoint(mcp, { branchBeforeRevert = tru
   if (!mcp || typeof mcp.callTool !== 'function') {
     throw new Error('MCP client is unavailable');
   }
-  const listResult = await mcp.callTool('ae.checkpoint', { action: 'list', limit: 1 });
+  const listResult = await mcp.callTool('ae_checkpoint', { action: 'list', limit: 1 });
   const listed = parseToolPayload(listResult);
   if ((listResult && listResult.isError) || (listed && listed.ok === false)) {
     throw new Error((listed && listed.error) || 'Checkpoint list failed');
@@ -40,7 +40,7 @@ export async function revertToPreviousCheckpoint(mcp, { branchBeforeRevert = tru
   if (!checkpointId) {
     throw new Error('No checkpoint available to revert');
   }
-  const revertResult = await mcp.callTool('ae.revert', {
+  const revertResult = await mcp.callTool('ae_revert', {
     checkpoint_id: checkpointId,
     branch_before_revert: branchBeforeRevert,
   });

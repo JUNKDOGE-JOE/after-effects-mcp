@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const test = require('node:test');
 const { call } = require('./checkpoint');
+const { buildTools } = require('../tools');
+const { createInstanceService, PROJECT_READ } = require('../../instance-service');
 
 function context(tier) {
     return { session: { id: 's', clientName: 'test', conversationId: 'c' }, policy: { approvalTier: tier } };
@@ -43,6 +45,50 @@ function fixture() {
         },
     };
 }
+test('only an uncertain save blocks other writers until an observed reconciliation', async t => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    let failProbe = true;
+    let saves = 0;
+    const timeout = { status: 504, disposition: 'uncertain',
+        payload: { ok: false, error: 'timeout', code: 'JSX_TIMEOUT' } };
+    const executeJsx = async ({ code, tool }) => {
+        if (code === PROJECT_READ) return reply({ projectPath: f.project, revision: 1, projectGeneration: 1 });
+        if (tool === 'ae_read') return reply({ ok: true, projectLocator: { locatorKind: 'jsx', projectId: null },
+            total: 0, offset: 0, limit: 50, returned: 0, hasMore: false, nextOffset: null, items: [] });
+        if (code.includes('path: app.project.file')) return failProbe ? timeout : reply({ ok: true, path: f.project });
+        assert.ok(code.includes('app.project.save();'));
+        if (++saves === 1) return timeout;
+        fs.copyFileSync(f.project, JSON.parse(/var dstPath = (.+);/.exec(code)[1]));
+        return reply({ ok: true, sourceProjectPath: f.project });
+    };
+    const service = createInstanceService({ executeJsx, workDir: f.root, registry: { async update() {} } });
+    const tools = buildTools({ executeJsx, routeTool: service.routeTool, workspace: service.workspace,
+        getCheckpointStore: () => f.store });
+    const invoke = async (name, args) => (await tools.call({ name, arguments: args }, context(null))).result.structuredContent;
+    const bind = async () => (await invoke('ae_workspace', { action: 'bind', access: 'write' })).context_id;
+    const a = await bind();
+    const b = await bind();
+    const save = context_id => invoke('ae_checkpoint', { action: 'create', context_id });
+    assert.equal((await save(a)).disposition, 'not_dispatched');
+    assert.equal(service.workspaces.inspect().uncertain, null);
+    failProbe = false;
+    const error = await save(a);
+    assert.equal(error.disposition, 'uncertain');
+    assert.equal(error.stage, 'save-copy');
+    assert.equal(error.code, 'JSX_TIMEOUT');
+    assert.equal(error.status, 504);
+    assert.equal((await save(b)).code, 'RESULT_UNKNOWN');
+    assert.equal(saves, 1);
+    const observation = await invoke('ae_read', { target: 'project', context_id: a });
+    assert.ok(observation.observation_id);
+    const resolved = await invoke('ae_workspace', { action: 'reconcile', context_id: a,
+        observation_id: observation.observation_id, confirm: true });
+    assert.equal(resolved.resolved, true);
+    assert.equal((await save(b)).ok, true);
+    assert.equal(saves, 2);
+});
+
 test('ae_checkpoint create probes path, renders the template, and persists metadata', async function () {
     const f = fixture();
     const calls = [];
